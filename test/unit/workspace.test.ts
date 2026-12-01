@@ -1,0 +1,243 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { paths } from "../../src/main/paths";
+import { chatFor, openWorkspace, saveChat, setLastAgent } from "../../src/main/workspace";
+import { tmpdir } from "./helpers";
+
+beforeEach(() => { process.env.AUDIAL_TEST_HOME = tmpdir(); });
+afterEach(() => { delete process.env.AUDIAL_TEST_HOME; });
+
+test("creates the layout once and keeps the user's PROJECT.md", () => {
+  const ws = openWorkspace("a1b2c3d4e5f6", "Sunrise");
+  expect(ws.dir).toBe(path.join(paths().sessions, "a1b2c3d4e5f6"));
+  for (const f of ["CLAUDE.md", "AGENTS.md", "LIVE-QUIRKS.md", "PROJECT.md", "exports"]) {
+    expect(fs.existsSync(path.join(ws.dir, f))).toBe(true);
+  }
+  expect(ws.exportsDir).toBe(path.join(ws.dir, "exports"));
+  expect(fs.readFileSync(path.join(ws.dir, "PROJECT.md"), "utf8")).toContain("Sunrise");
+  fs.writeFileSync(path.join(ws.dir, "PROJECT.md"), "my notes");
+  openWorkspace("a1b2c3d4e5f6", "Sunrise");
+  expect(fs.readFileSync(path.join(ws.dir, "PROJECT.md"), "utf8")).toBe("my notes");
+});
+
+test("a new name updates the state but keeps the folder", () => {
+  const a = openWorkspace("abc", "");
+  expect(a.state.name).toBe("");
+  const b = openWorkspace("abc", "Sunrise");
+  expect(b.dir).toBe(a.dir);
+  expect(b.state.name).toBe("Sunrise");
+  expect(JSON.parse(fs.readFileSync(path.join(paths().agentConfig, "abc", "state.json"), "utf8")).name).toBe("Sunrise");
+});
+
+test("chat ids round-trip per agent", () => {
+  const ws = openWorkspace("abc", "S");
+  expect(chatFor(ws, "claude")).toBeNull();
+  saveChat(ws, "claude", "11111111-aaaa-4bbb-8ccc-000000000001");
+  saveChat(ws, "codex", "01a20964-f077-7ec1-bf49-53b636356ba0");
+  setLastAgent(ws, "codex");
+  const again = openWorkspace("abc", "S");
+  expect(chatFor(again, "claude")).toBe("11111111-aaaa-4bbb-8ccc-000000000001");
+  expect(chatFor(again, "codex")).toBe("01a20964-f077-7ec1-bf49-53b636356ba0");
+  expect(again.state.lastAgent).toBe("codex");
+});
+
+const read = (ws: { dir: string }, f: string) => fs.readFileSync(path.join(ws.dir, f), "utf8");
+const START = "<!-- audial-assist:start";
+const END = "<!-- audial-assist:end -->";
+
+test("the app's part is marked as Audial Assist's", () => {
+  const ws = openWorkspace("abc", "S");
+  expect(read(ws, "CLAUDE.md").split("\n")[0])
+    .toBe("<!-- audial-assist:start (Audial Assist keeps this part up to date; add your own notes below the end line) -->");
+});
+
+// Sets made before the rename have the old markers: the app's part is refreshed in place, under the new ones.
+// The earlier app (if it runs again) doesn't know the new marker: it puts its own block on top of a file Audial Assist
+// already marked. Every marked block, old or new, is replaced by exactly one.
+test("a file both apps wrote ends with exactly one marked block, the user's notes kept", () => {
+  const ws = openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md", "LIVE-QUIRKS.md"]) {
+    const p = path.join(ws.dir, f);
+    const mine = "My heading\n\n" + read(ws, f) + "- Always keep the drums dry\n";
+    const theirs = "<!-- audial-for-live:start (Audial for Live keeps this part up to date; add your own notes below the end line) -->\n" +
+      "old_tool instructions\n<!-- audial-for-live:end -->\n";
+    fs.writeFileSync(p, theirs + "\n" + mine);
+    openWorkspace("abc", "S");
+    fs.writeFileSync(p, theirs + "\n" + read(ws, f)); // and again: it never piles up
+  }
+  openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md", "LIVE-QUIRKS.md"]) {
+    const c = read(ws, f);
+    expect(c.split(START)).toHaveLength(2);
+    expect(c.split(END)).toHaveLength(2);
+    expect(c).not.toMatch(/audial-for-live|old_tool/);
+    expect(c).toContain("My heading");
+    expect(c).toContain("- Always keep the drums dry");
+  }
+});
+
+test("a file with the earlier app's markers is refreshed in place, keeping the user's notes", () => {
+  const dir = path.join(paths().sessions, "abc");
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of ["CLAUDE.md", "AGENTS.md", "LIVE-QUIRKS.md"]) {
+    fs.writeFileSync(path.join(dir, f), "My heading\n\n<!-- audial-for-live:start (Audial for Live keeps this part up to date; add your own notes below the end line) -->\n" +
+      "old_tool instructions\n<!-- audial-for-live:end -->\n- Always keep the drums dry\n");
+  }
+  const ws = openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md", "LIVE-QUIRKS.md"]) {
+    const c = read(ws, f);
+    expect(c.startsWith("My heading\n\n" + START)).toBe(true);
+    expect(c).toContain("- Always keep the drums dry");
+    expect(c).not.toContain("old_tool");
+    expect(c).not.toMatch(/audial-for-live|Audial for Live/);
+    expect(c.split(START)).toHaveLength(2);
+    expect(c.split(END)).toHaveLength(2);
+  }
+});
+
+test("CLAUDE.md and AGENTS.md carry the app's instructions", () => {
+  const ws = openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = read(ws, f);
+    for (const must of ["get_set", "bars start at 1", "live_context", "PROJECT.md", "./exports", "never delete"]) {
+      expect(c.toLowerCase()).toContain(must.toLowerCase());
+    }
+    expect(c.split(START)).toHaveLength(2);
+    expect(c.split(END)).toHaveLength(2);
+  }
+  // Codex and OpenCode get a [Live] line with each chat message (and none in the terminal): they ask when it's missing.
+  expect(read(ws, "AGENTS.md")).toMatch(/each message may start with a \[Live\] line/i);
+  expect(read(ws, "AGENTS.md")).toMatch(/if it doesn't, call `live_context` before acting/i);
+  // In the terminal, live_context is also where they learn what the producer changed by hand.
+  expect(read(ws, "AGENTS.md")).toContain("producer_changes");
+  expect(read(ws, "CLAUDE.md")).not.toMatch(/at the start of each request/i);
+});
+
+test("the instructions carry Live's quirks, and LIVE-QUIRKS.md beside them has the details", () => {
+  const ws = openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = read(ws, f).replace(/\s+/g, " ");
+    expect(c).toContain("## Live quirks");
+    expect(c).toContain("live_time = analysis_time + pad");
+    expect(c).toContain("2257 / sample_rate");
+    expect(c).toMatch(/after importing or un-warping a clip, set `loop_start = start_marker = 0`/i);
+    expect(c).toContain("read `LIVE-QUIRKS.md`");
+    expect(c).toMatch(/Live can't load a plug-in's own preset files \(`\.SerumPreset`, `\.vital`\)/);
+    expect(c).toMatch(/give the preset's full path in your reply: the chat shows it as a file to drag onto the plug-in's window/);
+  }
+  const q = read(ws, "LIVE-QUIRKS.md").replace(/\s+/g, " ");
+  for (const must of ["51.18 ms", "Clip.crop()", "start_time = 0.025057", "Post Mixer"]) expect(q).toContain(must);
+  expect(q.split(START)).toHaveLength(2);
+  expect(q.split(END)).toHaveLength(2);
+});
+
+test("LIVE-QUIRKS.md is refreshed on every open, keeping the user's own notes below the end line", () => {
+  const ws = openWorkspace("abc", "S");
+  const p = path.join(ws.dir, "LIVE-QUIRKS.md");
+  fs.writeFileSync(p, read(ws, "LIVE-QUIRKS.md").replace("51.18 ms", "OLD") + "- my own finding\n");
+  openWorkspace("abc", "S");
+  const q = read(ws, "LIVE-QUIRKS.md");
+  expect(q).toContain("51.18 ms");
+  expect(q).not.toContain("OLD");
+  expect(q).toContain("- my own finding");
+});
+
+test("instructions: get_set only when needed, PROJECT.md only after changes that matter", () => {
+  const ws = openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = read(ws, f).replace(/\s+/g, " ");
+    expect(c).not.toContain("Start with `get_set`");
+    expect(c).not.toContain("After a turn that changed the set, update `PROJECT.md`");
+    expect(c).toContain("Call `get_set` when you need the set's tracks, clips or devices");
+    expect(c).toMatch(/for simple global changes \(tempo, time signature, transport, the selected clip already described in the Live context\) act directly/i);
+    expect(c).toContain("Don't read `PROJECT.md` for simple edits");
+    expect(c).toMatch(/update it only after changes that matter later \(new or renamed tracks, sections and arrangement, key or tempo decisions, sounds chosen\), not after every small edit/i);
+    expect(c).toMatch(/3–8 lines/);
+  }
+});
+
+test("the user's own notes in CLAUDE.md and AGENTS.md survive the app refreshing its part", () => {
+  const ws = openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const p = path.join(ws.dir, f);
+    const stale = read(ws, f).replace(/get_set/g, "old_tool");
+    fs.writeFileSync(p, "My heading\n\n" + stale + "\n- Always keep the drums dry\n");
+  }
+  openWorkspace("abc", "S");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = read(ws, f);
+    expect(c.startsWith("My heading\n")).toBe(true);
+    expect(c).toContain("- Always keep the drums dry");
+    expect(c).toContain("get_set");
+    expect(c).not.toContain("old_tool");
+    expect(c.split(START)).toHaveLength(2);
+  }
+});
+
+test("a file without the app's markers keeps its text, after the app's part", () => {
+  const dir = path.join(paths().sessions, "abc");
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "CLAUDE.md"), "- my own rule\n");
+  fs.writeFileSync(path.join(dir, "AGENTS.md"), "# Working in this Ableton Live set\n\nan older copy of the app's instructions\n");
+  const ws = openWorkspace("abc", "S");
+  const c = read(ws, "CLAUDE.md");
+  expect(c.indexOf(START)).toBe(0);
+  expect(c.endsWith("- my own rule\n")).toBe(true);
+  const a = read(ws, "AGENTS.md"); // the whole file was the app's, from before the markers: replaced
+  expect(a).not.toContain("an older copy");
+  expect(a.indexOf(START)).toBe(0);
+});
+
+test("set ids can't escape the sessions folder", () => {
+  expect(() => openWorkspace("../evil", "x")).toThrow();
+  expect(() => openWorkspace("", "x")).toThrow();
+});
+
+test("the set's chat state lives in the app's folder, not the set's (an agent may write there)", () => {
+  const ws = openWorkspace("abc", "S");
+  setLastAgent(ws, "codex");
+  expect(fs.existsSync(path.join(ws.dir, ".audial", "state.json"))).toBe(false);
+  expect(JSON.parse(fs.readFileSync(path.join(paths().agentConfig, "abc", "state.json"), "utf8")).lastAgent).toBe("codex");
+});
+
+test("state from before the move is carried over once", () => {
+  const dir = path.join(paths().sessions, "abc");
+  fs.mkdirSync(path.join(dir, ".audial"), { recursive: true });
+  fs.writeFileSync(path.join(dir, ".audial", "state.json"), JSON.stringify({ setId: "abc", name: "Old", chats: { codex: "01a20964-f077-7ec1-bf49-53b636356ba0" }, lastAgent: "codex" }));
+  const ws = openWorkspace("abc", "Old");
+  expect(chatFor(ws, "codex")).toBe("01a20964-f077-7ec1-bf49-53b636356ba0");
+  expect(ws.state.lastAgent).toBe("codex");
+  expect(fs.existsSync(path.join(paths().agentConfig, "abc", "state.json"))).toBe(true);
+});
+
+test("an unknown last agent in the state is ignored", () => {
+  openWorkspace("abc", "S");
+  const f = path.join(paths().agentConfig, "abc", "state.json");
+  fs.writeFileSync(f, JSON.stringify({ setId: "abc", name: "S", chats: {}, lastAgent: "evil --flag" }));
+  expect(openWorkspace("abc", "S").state.lastAgent).toBeUndefined();
+});
+
+test("config files older builds wrote into the set's folder are removed", () => {
+  const dir = path.join(paths().sessions, "abc");
+  for (const f of ["opencode.json", ".opencode/plugins/audial.js", ".audial/claude-mcp.json", ".audial/claude-settings.json"]) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), "{}");
+  }
+  fs.writeFileSync(path.join(dir, ".opencode", "plugins", "mine.js"), "// the user's own");
+  openWorkspace("abc", "S");
+  for (const f of ["opencode.json", ".opencode/plugins/audial.js", ".audial/claude-mcp.json", ".audial/claude-settings.json"]) {
+    expect(fs.existsSync(path.join(dir, f))).toBe(false);
+  }
+  expect(fs.existsSync(path.join(dir, ".opencode", "plugins", "mine.js"))).toBe(true); // not the app's: left alone
+});
+
+test("the instructions point at align_midi_to_audio and say never to nudge notes by hand", () => {
+  const ws = openWorkspace("align1", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8");
+    expect(c).toContain("`align_midi_to_audio`");
+    expect(c).toMatch(/never nudge notes by hand/i);
+    expect(c).toMatch(/never adds or removes notes/i);
+  }
+});

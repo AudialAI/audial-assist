@@ -1,0 +1,55 @@
+# Environments, build output, caches
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+node_modules/
+.DS_Store
+
+# Extension build staging and output (built by scripts/build_mcpb.py)
+mcpb/stage/
+*.mcpb
+
+# Local only: reference material, notes and agent scratch folders
+reference/
+docs/
+PLAN.md
+.superpowers/
+.claude/
+scratch/
+tmp/
+
+# Audio, Live sets and anything local
+*.wav
+*.mp3
+*.flac
+*.aif
+*.aiff
+*.m4a
+*.ogg
+*.als
+*.alc
+*.adg
+*.adv
+*.amxd
+*.mid
+*.midi
+*.log
+.env
+.env.*
+*.pem
+*.key
+.audial/
+
+# Live-test outputs (the per-version API probe JSON is kept)
+tests/fixtures/live-run/*
+!tests/fixtures/live-run/probe-*.json
+tests/test_parity_doc.py

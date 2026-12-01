@@ -1,0 +1,74 @@
+name: Bug report
+description: Something in Audial Assist doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting it. Please leave out anything private: set names, file paths, your email address or keys.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to make it happen again
+      placeholder: |
+        1. Open a new Live Set
+        2. Ask: "…"
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Audial Assist version
+      description: Settings → Updates.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Computer
+      options:
+        - Mac with Apple silicon
+        - Mac with Intel
+        - Windows 10 or 11
+    validations:
+      required: true
+  - type: input
+    id: live
+    attributes:
+      label: Ableton Live version
+      placeholder: "12.4"
+  - type: dropdown
+    id: ai
+    attributes:
+      label: Your AI
+      options:
+        - Claude Code
+        - Codex
+        - OpenCode
+  - type: input
+    id: ai-version
+    attributes:
+      label: Its version
+      description: For example `claude --version`, `codex --version` or `opencode --version`.
+  - type: dropdown
+    id: view
+    attributes:
+      label: Shown as
+      options:
+        - Chat
+        - Terminal
+  - type: textarea
+    id: log
+    attributes:
+      label: The app's log (optional)
+      description: |
+        `~/Library/Logs/Audial Assist/main.log` on a Mac, `%APPDATA%\Audial Assist\logs\main.log` on Windows. Only the
+        lines around the problem, please, and read them first: they can hold set names and file paths.
+      render: text

@@ -1,0 +1,61 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "audial-live"
+version = "0.1.8"
+description = "Audial for Ableton Live: a fast MCP server that controls Ableton Live — tracks, clips, notes, devices, mixer, browser, plus audio and MIDI import and export."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+authors = [{ name = "Audial", email = "contact@audialmusic.ai" }]
+keywords = ["mcp", "ableton", "live", "music", "daw", "audial", "model-context-protocol"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Topic :: Multimedia :: Sound/Audio",
+]
+dependencies = [
+  "mcp>=2.2,<3",
+  "pydantic>=2",
+  "mido>=1.3",
+  "soundfile>=0.12",
+  "numpy>=1.24",
+]
+
+[project.urls]
+Homepage = "https://audialmusic.ai"
+Repository = "https://github.com/AudialAI/audial-assist"
+Source = "https://github.com/AudialAI/audial-assist/tree/main/live"
+Issues = "https://github.com/AudialAI/audial-assist/issues"
+
+[project.scripts]
+audial-live = "audial_live.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/audial_live"]
+
+[tool.hatch.build.targets.sdist]
+exclude = ["docs", "tests/fixtures/*.wav", ".github", "mcpb", "claude-plugin"]
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "build>=1.2", "anyio>=4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: needs Ableton Live running with the Audial control surface (AUDIAL_LIVE=1)"]
+addopts = "-m 'not live' -q"
+
+[tool.ruff]
+line-length = 140
+target-version = "py310"
+extend-exclude = ["PLAN.md", "docs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B"]
+ignore = ["B008", "B904", "E731", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/audial_live/remote_script/**" = ["B006", "B023"]
+"tests/**" = ["B011", "E501"]

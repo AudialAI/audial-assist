@@ -1,0 +1,31 @@
+// A stand-in for claude / codex / opencode in the app's terminal: answers the status commands the app runs, and
+// otherwise records how it was started and what was typed, and echoes input.
+import fs from "node:fs";
+
+const [name, ...args] = process.argv.slice(2);
+const log = process.env.FAKE_AGENT_LOG;
+const out = (s) => process.stdout.write(s);
+const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: "1.19.3" };
+if (args[0] === "--version") { out(versions[name] + "\n"); process.exit(0); }
+if (name === "claude" && args[0] === "auth") { out('{"loggedIn": true}\n'); process.exit(0); }
+if (name === "codex" && args[0] === "login") { out("Logged in using ChatGPT\n"); process.exit(0); }
+if (name === "opencode" && args[0] === "providers") { out("└  1 credentials\n"); process.exit(0); }
+if (log) {
+  fs.appendFileSync(log, JSON.stringify({ name, args, cwd: process.cwd(), pid: process.pid,
+    env: { AUDIAL_APP_SOCKET: process.env.AUDIAL_APP_SOCKET, AUDIAL_HOOK: process.env.AUDIAL_HOOK, TERM: process.env.TERM } }) + "\n");
+}
+const structured = (name === "claude" && args.includes("--input-format")) || (name === "codex" && args[0] === "app-server")
+  || (name === "opencode" && args[0] === "serve");
+if (structured) {
+  const { run } = await import(`./fake-chat-${name}.mjs`);
+  await run(args);
+} else {
+  out(`fake ${name} ready\r\n> `);
+  if (process.stdin.isTTY) process.stdin.setRawMode(true);
+  process.stdin.on("data", (d) => {
+    const s = d.toString("utf8");
+    if (log) fs.appendFileSync(log + ".input", s);
+    out(s);
+    if (s.includes("\x04")) process.exit(0);
+  });
+}

@@ -1,0 +1,919 @@
+"""A small fake of Live's Python object model, for testing the Remote Script and the MCP tools without Live.
+
+It copies the behaviour we rely on and have seen in Live: a new track joins a group when inserted strictly
+inside it; deleting a group deletes its children; the last track in a group can't be deleted; session clips need a
+MIDI track; notes use the Live 11 API (MidiNoteSpecification, note ids).
+"""
+import itertools
+import math
+import os
+import types
+
+_ptr = itertools.count(1000)
+_note_ids = itertools.count(1)
+
+
+class LiveObj(object):
+    __module__ = "Live.Base"
+
+    def __init__(self):
+        self._live_ptr = next(_ptr)
+        self.deleted = False
+
+    def __eq__(self, other):
+        return isinstance(other, LiveObj) and other._live_ptr == self._live_ptr
+
+    def __hash__(self):
+        return self._live_ptr
+
+
+class Vector(list):
+    """Live returns read-only vectors; a list subclass is close enough."""
+
+
+class DeviceParameter(LiveObj):
+    __module__ = "Live.DeviceParameter"
+
+    def __init__(self, name, value=0.0, min=0.0, max=1.0, quantized=False, items=None, display=None):
+        LiveObj.__init__(self)
+        self.name = name
+        self.original_name = name
+        self.value = value
+        self.min = min
+        self.max = max
+        self.is_quantized = quantized
+        self.value_items = Vector(items or [])
+        self.is_enabled = True
+        self.default_value = value
+        self.automation_state = 0
+        self._display = display
+
+    def str_for_value(self, v):
+        if self._display:
+            return self._display(v)
+        if self.is_quantized and self.value_items:
+            return str(self.value_items[int(round(v - self.min))])
+        return "%.2f" % v
+
+    def __str__(self):
+        return self.str_for_value(self.value)
+
+
+def volume_display(v):
+    # Live-like curve: 0.85 = 0 dB, 1.0 = +6 dB, 0 = -inf
+    if v <= 0:
+        return "-inf dB"
+    db = 6.0 + 40.0 * math.log10(v) if v >= 0.85 else -70.0 * (1 - v / 0.85) ** 1.6 + 6.0 + 40.0 * math.log10(0.85)
+    return "%.1f dB" % db
+
+
+def pan_display(v):
+    n = int(round(abs(v) * 50))
+    return "C" if n == 0 else ("%dL" % n if v < 0 else "%dR" % n)
+
+
+class MixerDevice(LiveObj):
+    __module__ = "Live.MixerDevice"
+
+    def __init__(self, n_sends=0):
+        LiveObj.__init__(self)
+        self.volume = DeviceParameter("Track Volume", 0.85, 0.0, 1.0, display=volume_display)
+        self.panning = DeviceParameter("Track Panning", 0.0, -1.0, 1.0, display=pan_display)
+        self.sends = Vector(DeviceParameter("Send %s" % chr(65 + i), 0.0, 0.0, 1.0, display=volume_display)
+                            for i in range(n_sends))
+        self.track_activator = DeviceParameter("Track Activator", 1.0, 0.0, 1.0, quantized=True, items=["Off", "On"])
+        self.crossfade_assign = 1
+        self.cue_volume = DeviceParameter("Cue Volume", 0.85, display=volume_display)
+        self.crossfader = DeviceParameter("Crossfade", 0.0, -1.0, 1.0)
+        self.song_tempo = DeviceParameter("Song Tempo", 120.0, 20.0, 999.0)
+
+
+class Chain(LiveObj):
+    __module__ = "Live.Chain"
+
+    def __init__(self, name, devices=None):
+        LiveObj.__init__(self)
+        self.name = name
+        self.devices = Vector(devices or [])
+        self.mixer_device = MixerDevice()
+        self.mute = False
+        self.solo = False
+
+
+class DrumPad(LiveObj):
+    __module__ = "Live.DrumPad"
+
+    def __init__(self, note, name, chains=None):
+        LiveObj.__init__(self)
+        self.note = note
+        self.name = name
+        self.chains = Vector(chains or [])
+        self.mute = False
+        self.solo = False
+
+
+class Device(LiveObj):
+    __module__ = "Live.Device"
+
+    def __init__(self, name, class_name=None, params=None, chains=None, pads=None, kind=1):
+        LiveObj.__init__(self)
+        self.name = name
+        self.class_name = class_name or name
+        self.class_display_name = name
+        self.type = kind
+        on = DeviceParameter("Device On", 1.0, 0.0, 1.0, quantized=True, items=["Off", "On"])
+        self.parameters = Vector([on] + list(params or []))
+        self.chains = Vector(chains or [])
+        self.drum_pads = Vector(pads or [])
+        self.can_have_chains = bool(chains) or bool(pads)
+        self.can_have_drum_pads = bool(pads)
+        self.is_active = True
+
+
+class MidiNote(object):
+    def __init__(self, spec):
+        self.note_id = next(_note_ids)
+        for k in ("pitch", "start_time", "duration", "velocity", "mute", "probability", "velocity_deviation",
+                  "release_velocity"):
+            setattr(self, k, getattr(spec, k))
+
+
+class MidiNoteSpecification(object):
+    def __init__(self, pitch, start_time, duration, velocity=100, mute=False, probability=1.0, velocity_deviation=0.0,
+                 release_velocity=64.0):
+        self.pitch, self.start_time, self.duration, self.velocity = pitch, start_time, duration, velocity
+        self.mute, self.probability = mute, probability
+        self.velocity_deviation, self.release_velocity = velocity_deviation, release_velocity
+
+
+class Clip(LiveObj):
+    __module__ = "Live.Clip"
+
+    def __init__(self, parent, midi=True, length=4.0, start_time=0.0, arrangement=False, file_path=None, seconds=None,
+                 sample_rate=44100, tempo=120.0):
+        LiveObj.__init__(self)
+        self.canonical_parent = parent
+        self.is_midi_clip = midi
+        self.is_audio_clip = not midi
+        self.is_arrangement_clip = arrangement
+        self.name = ""
+        self.color = 0xFF0000
+        self.looping = midi
+        self.start_marker = 0.0
+        self.loop_start = 0.0
+        self.start_time = start_time
+        self.signature_numerator, self.signature_denominator = 4, 4
+        self.is_playing = self.is_recording = self.is_triggered = False
+        self.muted = False
+        self.launch_mode = 0
+        self.launch_quantization = 0
+        self.legato = False
+        self.velocity_amount = 0.0
+        self.has_envelopes = False
+        self._notes = []
+        self.file_path = file_path
+        self.sample_rate = sample_rate
+        self.sample_length = int((seconds or 0) * sample_rate)
+        self.gain = 0.5
+        self.pitch_coarse = 0
+        self.pitch_fine = 0.0
+        self.warp_mode = 0
+        self._tempo = tempo
+        if midi:
+            self.warping = False
+            self._end = float(length)
+        else:
+            self.warping = True  # Live auto-warps, rounding up to whole bars
+            beats = (seconds or 0) * tempo / 60.0
+            self._end = math.ceil(beats / 4.0) * 4.0 if beats else float(length)
+        self.end_marker = self._end
+        self.loop_end = self._end
+
+    @property
+    def warping(self):
+        return self._warping
+
+    @warping.setter
+    def warping(self, v):
+        self._warping = bool(v)
+        if not self.is_midi_clip and not v:  # unwarped: markers become seconds; Live keeps the old end
+            pass
+
+    @property
+    def length(self):
+        if self.is_audio_clip and not self.warping:
+            return (self.end_marker - self.start_marker) * self._tempo / 60.0
+        return self.loop_end - self.loop_start if self.looping else self.end_marker - self.start_marker
+
+    @property
+    def end_time(self):
+        if self._arrangement_end is not None:  # a looping clip drawn out in the arrangement (its loop repeats)
+            return self._arrangement_end
+        return self.start_time + self.length
+
+    _arrangement_end = None
+
+    @property
+    def warp_markers(self):
+        """Like Live: audio clips only; beat_time in clip beats, sample_time in seconds of the file. A warped clip that
+        nobody warped by hand has a marker at the start and one 1/32 beat later (as Live 12 shows them)."""
+        if self.is_midi_clip:
+            raise AttributeError("warp_markers")
+        pts = self._warp_markers if self._warp_markers is not None else [
+            (0.0, 0.0), (0.03125, 0.03125 * 60.0 / self._tempo)]
+        return Vector(types.SimpleNamespace(beat_time=float(b), sample_time=float(t)) for b, t in pts)
+
+    _warp_markers = None
+
+    @property
+    def gain_display_string(self):
+        return volume_display(self.gain * 1.0)
+
+    # notes (Live 11 API)
+    def add_new_notes(self, specs):
+        ids = []
+        for s in specs:
+            n = MidiNote(s)
+            self._notes.append(n)
+            ids.append(n.note_id)
+        return ids
+
+    def get_notes_extended(self, from_pitch, pitch_span, from_time, time_span):
+        return Vector(n for n in self._notes if from_pitch <= n.pitch < from_pitch + pitch_span
+                      and from_time <= n.start_time < from_time + time_span)
+
+    def remove_notes_extended(self, from_pitch, pitch_span, from_time, time_span):
+        gone = set(id(n) for n in self.get_notes_extended(from_pitch, pitch_span, from_time, time_span))
+        self._notes = [n for n in self._notes if id(n) not in gone]
+
+    def remove_notes_by_id(self, ids):
+        ids = set(ids)
+        self._notes = [n for n in self._notes if n.note_id not in ids]
+
+    def get_notes_by_id(self, ids):
+        ids = set(ids)
+        return Vector(_copy_note(n) for n in self._notes if n.note_id in ids)
+
+    def apply_note_modifications(self, vec):
+        by_id = {n.note_id: n for n in vec}
+        self._notes = [by_id.get(n.note_id, n) for n in self._notes]
+
+    def fire(self):
+        self.is_playing = True
+
+    def stop(self):
+        self.is_playing = False
+
+    def beat_to_sample_time(self, beat):
+        return (beat - self.start_marker) * 60.0 / self._tempo * self.sample_rate + self._file_offset
+
+    def sample_to_beat_time(self, sample):
+        return (sample - self._file_offset) / self.sample_rate * self._tempo / 60.0 + self.start_marker
+
+    _file_offset = 0.0
+
+
+def _copy_note(n):
+    c = MidiNote.__new__(MidiNote)
+    c.__dict__.update(n.__dict__)
+    return c
+
+
+class ClipSlot(LiveObj):
+    __module__ = "Live.ClipSlot"
+
+    def __init__(self, track):
+        LiveObj.__init__(self)
+        self.canonical_parent = track
+        self.clip = None
+        self.is_playing = False
+
+    @property
+    def has_clip(self):
+        return self.clip is not None
+
+    def create_clip(self, length):
+        if not self.canonical_parent.has_midi_input:
+            raise RuntimeError("Clips can only be created on MIDI tracks")
+        if self.clip is not None:
+            raise RuntimeError("Clip slot is not empty")
+        self.clip = Clip(self, True, length)
+
+    def create_audio_clip(self, path):
+        if self.canonical_parent.has_midi_input:
+            raise RuntimeError("audio clips need an audio track")
+        self.clip = Clip(self, False, file_path=path, seconds=_fake_seconds(path), tempo=self.canonical_parent.song.tempo)
+
+    def delete_clip(self):
+        self.clip = None
+
+    def duplicate_clip_to(self, other):
+        c = Clip(other, self.clip.is_midi_clip, self.clip.length)
+        c.name = self.clip.name
+        c._notes = [_copy_note(n) for n in self.clip._notes]
+        other.clip = c
+
+    def fire(self):
+        if self.clip:
+            self.clip.fire()
+
+    def stop(self):
+        if self.clip:
+            self.clip.stop()
+
+
+def _fake_seconds(path):
+    try:
+        import soundfile as sf
+        info = sf.info(path)
+        return info.frames / float(info.samplerate)
+    except Exception:
+        return 2.0
+
+
+class RoutingType(LiveObj):
+    __module__ = "Live.Track"
+
+    def __init__(self, display_name):
+        LiveObj.__init__(self)
+        self.display_name = display_name
+
+
+class TrackView(LiveObj):
+    __module__ = "Live.Track"
+
+    def __init__(self):
+        LiveObj.__init__(self)
+        self.selected_device = None
+        self.is_collapsed = False
+
+
+class Track(LiveObj):
+    __module__ = "Live.Track"
+
+    def __init__(self, song, kind="midi", name=None):
+        LiveObj.__init__(self)
+        self.song = song
+        self.kind = kind
+        self.name = name or ("%d-%s" % (len(song.tracks) + 1, "MIDI" if kind == "midi" else "Audio"))
+        self.color = 0x00FF00
+        self.mute = self.solo = self.arm = False
+        self.group_track = None
+        self.fold_state = 0
+        self.devices = Vector()
+        self.clip_slots = Vector(ClipSlot(self) for _ in song.scenes)
+        self.arrangement_clips = Vector()
+        self.mixer_device = MixerDevice(len(song.return_tracks))
+        self.current_monitoring_state = 1
+        self.view = TrackView()
+        self._ins = {}
+        self._in_type = self.available_input_routing_types[0]
+        self._refresh_input_channels()
+        self.available_output_routing_types = Vector(RoutingType(n) for n in ("Main", "Sends Only"))
+        self.output_routing_type = self.available_output_routing_types[0]
+        self.available_output_routing_channels = Vector(RoutingType(n) for n in ("1/2",))
+        self.output_routing_channel = self.available_output_routing_channels[0]
+        self.output_meter_left = self.output_meter_right = 0.0
+        self.back_to_arranger = False
+
+    @property
+    def input_routing_type(self):
+        return self._in_type
+
+    @input_routing_type.setter
+    def input_routing_type(self, rt):
+        """Like Live, the channel list for a new input type appears on Live's next tick (with defer_routing)."""
+        self._in_type = rt
+        if self.song.defer_routing:
+            self.song._later.append(self._refresh_input_channels)
+        else:
+            self._refresh_input_channels()
+
+    def _refresh_input_channels(self):
+        n = self._in_type.display_name
+        if n.startswith("Ext") or n == "All Ins":
+            names = ("1/2", "1", "2")
+        elif n in ("Resampling", "No Input"):
+            names = ()
+        else:
+            names = ("Pre FX", "Post FX", "Post Mixer")
+        self.available_input_routing_channels = Vector(RoutingType(x) for x in names)
+        self.input_routing_channel = self.available_input_routing_channels[0] if names else RoutingType("")
+
+    @property
+    def available_input_routing_types(self):
+        """Like Live: audio tracks can take input from other tracks (by name) as well as Ext. In / Resampling."""
+        if self.kind == "audio":
+            names = ["Ext. In", "Resampling"] + [t.name for t in self.song.tracks if t is not self] + ["No Input"]
+        else:
+            names = ["All Ins", "No Input"]
+        return Vector(self._ins.setdefault(n, RoutingType(n)) for n in names)
+
+    @property
+    def is_foldable(self):
+        return self.kind == "group"
+
+    @property
+    def is_grouped(self):
+        return self.group_track is not None
+
+    @property
+    def has_midi_input(self):
+        return self.kind == "midi"
+
+    @property
+    def has_audio_input(self):
+        return self.kind == "audio"
+
+    @property
+    def can_be_armed(self):
+        return self.kind in ("audio", "midi")
+
+    @property
+    def is_visible(self):
+        g = self.group_track
+        while g is not None:
+            if g.fold_state:
+                return False
+            g = g.group_track
+        return True
+
+    def create_audio_clip(self, path, position):
+        if self.kind != "audio":
+            raise RuntimeError("audio clips need an audio track")
+        c = Clip(self, False, start_time=position, arrangement=True, file_path=path, seconds=_fake_seconds(path),
+                 tempo=self.song.tempo)
+        self.arrangement_clips.append(c)
+        self.arrangement_clips.sort(key=lambda x: x.start_time)
+        return c
+
+    def create_midi_clip(self, start, length):
+        if self.kind != "midi":
+            raise RuntimeError("MIDI clips need a MIDI track")
+        c = Clip(self, True, length, start_time=start, arrangement=True)
+        self.arrangement_clips.append(c)
+        self.arrangement_clips.sort(key=lambda x: x.start_time)
+        return c
+
+    def delete_clip(self, clip):
+        self.arrangement_clips.remove(clip)
+
+    def duplicate_clip_to_arrangement(self, clip, t):
+        """Like Live, the copy overwrites what it lands on (Live trims partly covered clips; the fake drops them)."""
+        c = Clip(self, clip.is_midi_clip, clip.length, start_time=t, arrangement=True)
+        c.name = clip.name
+        c._notes = [_copy_note(n) for n in clip._notes]
+        end = t + clip.length
+        for old in list(self.arrangement_clips):
+            if old.start_time < end - 1e-9 and old.end_time > t + 1e-9:
+                self.arrangement_clips.remove(old)
+        self.arrangement_clips.append(c)
+        self.arrangement_clips.sort(key=lambda x: x.start_time)
+        return c
+
+    NATIVE = ("Operator", "Drift", "Reverb", "EQ Eight", "Arpeggiator", "Drum Rack", "Auto Filter", "Compressor",
+              "Simpler", "Wavetable", "Utility", "Delay")
+
+    def insert_device(self, name, index=-1):
+        if name not in self.NATIVE:
+            raise RuntimeError("Unknown device name: %s" % name)  # like Live: native devices only
+        d = Device(name)
+        if index < 0:
+            self.devices.append(d)
+        else:
+            self.devices.insert(index, d)
+        return d
+
+    def delete_device(self, index):
+        del self.devices[index]
+
+    def stop_all_clips(self):
+        for s in self.clip_slots:
+            s.stop()
+
+
+class Scene(LiveObj):
+    __module__ = "Live.Scene"
+
+    def __init__(self, name=""):
+        LiveObj.__init__(self)
+        self.name = name
+        self.tempo = -1.0
+        self.color = 0
+        self.is_triggered = False
+
+    def fire(self):
+        self.is_triggered = True
+
+
+class CuePoint(LiveObj):
+    __module__ = "Live.CuePoint"
+
+    def __init__(self, name, time):
+        LiveObj.__init__(self)
+        self.name, self.time = name, time
+
+
+class SongView(LiveObj):
+    __module__ = "Live.Song"
+
+    def __init__(self, song):
+        LiveObj.__init__(self)
+        self._song = song
+        self._selected = None
+        self.selected_scene = None
+        self.highlighted_clip_slot = None
+        self.detail_clip = None
+        self.follow_song = False
+        self.draw_mode = False
+
+    @property
+    def selected_track(self):
+        return self._selected
+
+    @selected_track.setter
+    def selected_track(self, t):
+        if t is not None and not t.is_visible:
+            raise RuntimeError("The given Track is invisible")
+        self._selected = t
+
+
+class Song(LiveObj):
+    __module__ = "Live.Song"
+
+    def __init__(self, n_scenes=8):
+        LiveObj.__init__(self)
+        self.tempo = 120.0
+        self.signature_numerator, self.signature_denominator = 4, 4
+        self.scenes = Vector(Scene() for _ in range(n_scenes))
+        self.return_tracks = Vector()
+        self.tracks = Vector()
+        self.master_track = Track(self, "master", "Master")
+        self.view = SongView(self)
+        self.view.selected_scene = self.scenes[0]
+        self.cue_points = Vector()
+        self.is_playing = False
+        self._time = 0.0
+        self._jump = None
+        self._later = []
+        self.loop = False
+        self.loop_start = 0.0
+        self.loop_length = 16.0
+        self.metronome = False
+        self.record_mode = False
+        self.session_record = False
+        self.arrangement_overdub = False
+        self.punch_in = self.punch_out = False
+        self.song_length = 0.0
+        self.is_counting_in = False
+        self.can_undo = self.can_redo = False
+        self.root_note = 0
+        self.scale_name = "Major"
+        self.clip_trigger_quantization = 4
+        self.undo_count = 0
+        self.file_path = ""
+        self.name = ""
+        self.undo_log = []  # "begin" / "end" / "undo", in call order
+        self._undo_open = None  # song state when the open undo group began
+        self._undo_groups = []
+        self.data = {}
+
+    # tracks
+    def _insert(self, index, kind):
+        n = len(self.tracks)
+        if index == -1:
+            index = n
+        if not 0 <= index <= n:
+            raise IndexError("index out of range")
+        t = Track(self, kind)
+        below = self.tracks[index] if index < n else None
+        if below is not None and below.group_track is not None:
+            t.group_track = below.group_track
+        self.tracks.insert(index, t)
+        return t
+
+    def create_midi_track(self, index=-1):
+        return self._insert(index, "midi")
+
+    def create_audio_track(self, index=-1):
+        return self._insert(index, "audio")
+
+    def create_group_for_test(self, index, name, kids=()):
+        g = Track(self, "group", name)
+        self.tracks.insert(index, g)
+        for j, kind in enumerate(kids):
+            t = Track(self, kind)
+            t.group_track = g
+            self.tracks.insert(index + 1 + j, t)
+        return g
+
+    def create_return_track(self):
+        t = Track(self, "return", "%s-Return" % chr(65 + len(self.return_tracks)))
+        self.return_tracks.append(t)
+        for tr in self.tracks:
+            tr.mixer_device.sends.append(DeviceParameter("Send", 0.0, display=volume_display))
+        return t
+
+    def _members(self, g):
+        return [t for t in self.tracks if _under(t, g)]
+
+    def delete_track(self, index):
+        t = self.tracks[index]
+        g = t.group_track
+        if g is not None and len([x for x in self.tracks if x.group_track is g]) == 1:
+            raise RuntimeError("Couldn't delete track")
+        for m in self._members(t):
+            self.tracks.remove(m)
+            m.deleted = True
+        self.tracks.remove(t)
+        t.deleted = True
+
+    def delete_return_track(self, index):
+        del self.return_tracks[index]
+
+    def duplicate_track(self, index):
+        t = self.tracks[index]
+        members = self._members(t)
+        at = index + 1 + len(members)
+        c = Track(self, t.kind, t.name)
+        c.group_track = t.group_track
+        c.devices = Vector(Device(d.name) for d in t.devices)
+        self.tracks.insert(at, c)
+        for j, m in enumerate(members):
+            mc = Track(self, m.kind, m.name)
+            mc.group_track = c if m.group_track is t else m.group_track
+            self.tracks.insert(at + 1 + j, mc)
+
+    # scenes
+    def create_scene(self, index=-1):
+        s = Scene()
+        if index == -1:
+            self.scenes.append(s)
+        else:
+            self.scenes.insert(index, s)
+        for t in self.tracks:
+            t.clip_slots.insert(len(t.clip_slots) if index == -1 else index, ClipSlot(t))
+        return s
+
+    def delete_scene(self, index):
+        del self.scenes[index]
+        for t in self.tracks:
+            del t.clip_slots[index]
+
+    def duplicate_scene(self, index):
+        self.create_scene(index + 1)
+
+    # transport
+    def start_playing(self):
+        self.is_playing = True
+
+    defer_jumps = False  # like Live: a new song position only takes effect on Live's next tick
+    defer_routing = False  # like Live: a new input type's channel list appears on Live's next tick
+
+    @property
+    def current_song_time(self):
+        return self._time
+
+    @current_song_time.setter
+    def current_song_time(self, v):
+        if self.defer_jumps:
+            self._jump = float(v)
+        else:
+            self._time = float(v)
+
+    def _tick(self):
+        if self._jump is not None:
+            self._time, self._jump = self._jump, None
+        later, self._later = self._later, []
+        for fn in later:
+            fn()
+
+    def continue_playing(self):
+        self.is_playing = True
+
+    def stop_playing(self):
+        was = self.is_playing
+        self.is_playing = False
+        if was and self.record_mode and self.punch_in:
+            self._record_takes()
+
+    record_dir = None
+
+    def _record_takes(self):
+        """Armed audio tracks get a take covering the punch range: a 440 Hz tone for Resampling, 220 Hz otherwise.
+
+        Like Live, a track recording another track's output records silence while it is muted by someone's solo."""
+        secs = self.loop_length * 60.0 / self.tempo
+        any_solo = any(t.solo for t in list(self.tracks) + list(self.return_tracks))
+        a, b = self.loop_start, self.loop_start + self.loop_length
+        for t in self.tracks:
+            # armed MIDI tracks, and the selected one (Live's auto-arm), record too: an empty take over the range
+            if t.kind == "midi" and (t.arm or self.view.selected_track is t):
+                for old in list(t.arrangement_clips):
+                    if old.start_time < b and old.end_time > a:
+                        t.arrangement_clips.remove(old)
+                take = Clip(t, True, b - a, start_time=a, arrangement=True)
+                take.name = "recorded"
+                t.arrangement_clips.append(take)
+        for t in self.tracks:
+            if t.kind != "audio" or not t.arm:
+                continue
+            resampling = t.input_routing_type.display_name == "Resampling"
+            freq = 440.0 if resampling else 220.0
+            if not resampling and any_solo and not t.solo:
+                freq = 0.0
+            path = os.path.join(self.record_dir or "/tmp", "take-%d.wav" % t._live_ptr)
+            write_wav(path, seconds=secs + 0.5, sr=48000, freq=freq)  # a little extra, as Live keeps recording
+            c = Clip(t, False, start_time=self.loop_start, arrangement=True, file_path=path, seconds=secs,
+                     sample_rate=48000, tempo=self.tempo)
+            t.arrangement_clips.append(c)
+
+    def stop_all_clips(self, quantized=1):
+        for t in self.tracks:
+            t.stop_all_clips()
+
+    # Live's undo groups as measured on 12.4: a group stays open across ticks, an inner begin is ignored, and any
+    # end closes the group. undo() puts back the tempo and the track list as they were when the group began.
+    def _undo_state(self):
+        return self.tempo, list(self.tracks)
+
+    def undo(self):
+        self.undo_count -= 1
+        self.undo_log.append("undo")
+        if self._undo_groups:
+            self.tempo, tracks = self._undo_groups.pop()
+            self.tracks[:] = tracks
+
+    def redo(self):
+        self.undo_count += 1
+        self.undo_log.append("redo")
+
+    def begin_undo_step(self):
+        self.undo_log.append("begin")
+        if self._undo_open is None:
+            self._undo_open = self._undo_state()
+
+    def end_undo_step(self):
+        self.undo_log.append("end")
+        if self._undo_open is not None:
+            self._undo_groups.append(self._undo_open)
+            self._undo_open = None
+
+    def get_data(self, key, default):
+        return self.data.get(key, default)
+
+    def set_data(self, key, value):
+        self.data[key] = value
+
+    def tap_tempo(self):
+        pass
+
+
+def _under(t, g):
+    p = t.group_track
+    while p is not None:
+        if p is g:
+            return True
+        p = p.group_track
+    return False
+
+
+class BrowserItem(LiveObj):
+    __module__ = "Live.Browser"
+
+    def __init__(self, name, children=(), loadable=None, device=False, kind=None, uri=None):
+        LiveObj.__init__(self)
+        self.name = name
+        self.children = Vector(children)
+        self.is_folder = bool(children) and loadable is None
+        self.is_loadable = bool(loadable) if loadable is not None else not children
+        self.is_device = device
+        self.kind = kind  # "device" | "sample" | "preset"
+        self.uri = uri or ("query:fake#%s" % name.replace(" ", ":"))
+        self.source = "fake"
+
+
+class Browser(LiveObj):
+    __module__ = "Live.Browser"
+
+    def __init__(self, app):
+        LiveObj.__init__(self)
+        self._app = app
+        self.instruments = BrowserItem("Instruments", [
+            BrowserItem("Operator", loadable=True, device=True, kind="device"),
+            BrowserItem("Drift", loadable=True, device=True, kind="device"),
+        ])
+        self.audio_effects = BrowserItem("Audio Effects", [
+            BrowserItem("Reverb", loadable=True, device=True, kind="device"),
+            BrowserItem("EQ Eight", loadable=True, device=True, kind="device"),
+        ])
+        self.midi_effects = BrowserItem("MIDI Effects", [BrowserItem("Arpeggiator", loadable=True, device=True, kind="device")])
+        self.plugins = BrowserItem("Plug-Ins", [BrowserItem("VST3", [
+            BrowserItem("Vital", loadable=True, device=True, kind="device"),
+            BrowserItem("Serum 2", loadable=True, device=True, kind="device"),
+        ])])
+        self.user_library = BrowserItem("User Library", [
+            BrowserItem("Presets", [BrowserItem("Instruments", [BrowserItem("Audial Tests", [
+                BrowserItem("R01 Synth pluck - Vital.vstpreset", kind="preset"),
+                BrowserItem("Broken.vstpreset", kind="nothing"),
+            ])])]),
+            BrowserItem("Samples", [BrowserItem("kick.wav", kind="sample")]),
+        ])
+        self.sounds = BrowserItem("Sounds", [])
+        self.drums = BrowserItem("Drums", [])
+        self.samples = BrowserItem("Samples", [])
+        self.packs = BrowserItem("Packs", [])
+        self.current_project = BrowserItem("Current Project", [])
+        self.user_folders = Vector()
+        self.previewing = None
+
+    def load_item(self, item):
+        song = self._app.song
+        if item.kind == "sample":
+            if self._app.view.focused_document_view != "Session":
+                return  # needs a clicked insert point in the arrangement: nothing happens
+            slot = song.view.highlighted_clip_slot
+            slot.clip = Clip(slot, False, file_path="/fake/" + item.name, seconds=1.0)
+            return
+        if item.kind == "nothing":
+            return
+        t = song.view.selected_track
+        name = {"preset": "Vital"}.get(item.kind, item.name)
+        t.devices.append(Device(name))
+
+    def preview_item(self, item):
+        self.previewing = item
+
+    def stop_preview(self):
+        self.previewing = None
+
+
+class AppView(LiveObj):
+    __module__ = "Live.Application"
+
+    def __init__(self):
+        LiveObj.__init__(self)
+        self.focused_document_view = "Arranger"
+        self.visible = {"Arranger": True, "Session": False, "Browser": True, "Detail": True}
+
+    def focus_view(self, name):
+        if name in ("Arranger", "Session"):
+            self.focused_document_view = name
+        self.visible[name] = True
+
+    def show_view(self, name):
+        self.visible[name] = True
+        if name in ("Arranger", "Session"):
+            self.focused_document_view = name
+
+    def hide_view(self, name):
+        self.visible[name] = False
+
+    def is_view_visible(self, name):
+        return self.visible.get(name, False)
+
+    def available_main_views(self):
+        return ["Browser", "Arranger", "Session", "Detail", "Detail/Clip", "Detail/DeviceChain"]
+
+
+class Application(LiveObj):
+    __module__ = "Live.Application"
+
+    def __init__(self, song):
+        LiveObj.__init__(self)
+        self.song = song
+        self.view = AppView()
+        self.browser = Browser(self)
+
+    def get_major_version(self):
+        return 12
+
+    def get_minor_version(self):
+        return 4
+
+    def get_bugfix_version(self):
+        return 16
+
+
+def make_live(n_scenes=8):
+    """(Live module stand-in, song, app)."""
+    song = Song(n_scenes)
+    app = Application(song)
+    live = types.SimpleNamespace(
+        Clip=types.SimpleNamespace(MidiNoteSpecification=MidiNoteSpecification, Clip=Clip),
+        Track=types.SimpleNamespace(Track=Track),
+        Song=types.SimpleNamespace(Song=Song),
+        Application=types.SimpleNamespace(get_application=lambda: app),
+    )
+    return live, song, app
+
+
+def write_wav(path, seconds=1.0, sr=44100, channels=2, freq=440.0):
+    import numpy as np
+    import soundfile as sf
+    t = np.arange(int(seconds * sr)) / sr
+    x = 0.3 * np.sin(2 * np.pi * freq * t)
+    data = np.stack([x] * channels, axis=1) if channels > 1 else x
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    sf.write(path, data, sr)
+    return path

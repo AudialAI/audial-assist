@@ -1,0 +1,84 @@
+appId: ai.audialmusic.audialassist
+productName: Audial Assist
+copyright: Copyright © 2026 Audial
+directories:
+  output: dist-app
+  buildResources: resources
+files:
+  - dist/**
+  - "!dist/**/*.map"
+  - package.json
+asarUnpack:
+  - node_modules/node-pty/**
+extraResources:
+  - from: resources/python
+    to: python
+  - from: resources/hooks
+    to: hooks
+  - from: resources/templates
+    to: templates
+  - from: resources/tools.json
+    to: tools.json
+  - from: resources/opencode-plugin.js
+    to: opencode-plugin.js
+# Updates: electron-updater reads GitHub Releases of the public releases repo, where the downloads live (every
+# installed copy looks there, so it stays the releases repo). electron-builder writes this into the app as
+# app-update.yml; scripts/release.mjs uploads the releases.
+publish:
+  provider: github
+  owner: AudialAI
+  repo: audial-assist-releases
+  releaseType: release
+mac:
+  category: public.app-category.music
+  icon: resources/icon.icns
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: resources/entitlements.mac.plist
+  entitlementsInherit: resources/entitlements.mac.plist
+  # Notarized when APPLE_KEYCHAIN_PROFILE is set (scripts/release.mjs sets audial-notary); otherwise skipped, with a
+  # warning (a local `npm run dist`).
+  notarize: true
+  extraResources:
+    - from: resources/bin/${arch}/uv
+      to: bin/uv
+    - from: resources/trayTemplate.png
+      to: trayTemplate.png
+    - from: resources/trayTemplate@2x.png
+      to: trayTemplate@2x.png
+  # The DMG for downloads; the zip for electron-updater (Squirrel.Mac installs from a zip). This name is the zip's: the
+  # DMG has its own below.
+  artifactName: Audial-Assist-${version}-${arch}-mac.${ext}
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+    - target: zip
+      arch: [arm64, x64]
+  extendInfo:
+    LSUIElement: false
+    NSAppleEventsUsageDescription: Audial Assist opens links in your browser.
+dmg:
+  title: Audial Assist
+  artifactName: Audial-Assist-${version}-${arch}.${ext}
+win:
+  icon: resources/icon-1024.png
+  target:
+    - target: nsis
+      arch: [x64]
+  # Unsigned: SmartScreen asks once ("More info" → "Run anyway"). Updates are checked against the
+  # sha512 in latest.yml, fetched over HTTPS from the releases repo.
+  verifyUpdateCodeSignature: false
+  extraResources:
+    - from: resources/bin/win-x64/uv.exe
+      to: bin/uv.exe
+    - from: resources/icon-1024.png
+      to: icon-1024.png
+nsis:
+  # One click, for this user only (no administrator prompt), so updates install silently.
+  oneClick: true
+  perMachine: false
+  shortcutName: Audial Assist
+  uninstallDisplayName: Audial Assist
+  deleteAppDataOnUninstall: false
+  artifactName: Audial-Assist-Setup-${version}.${ext}
+npmRebuild: true

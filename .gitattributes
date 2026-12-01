@@ -1,0 +1,6 @@
+# Line endings stay LF on every checkout (Windows CI included); binaries are never touched.
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.png binary
+*.icns binary
+*.whl binary

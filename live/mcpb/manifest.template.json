@@ -1,0 +1,53 @@
+{
+  "manifest_version": "0.4",
+  "name": "audial-live",
+  "display_name": "Audial for Ableton Live",
+  "version": "@VERSION@",
+  "description": "Control Ableton Live from Claude: tracks, clips, notes, devices, mixer, browser, and audio and MIDI import and export.",
+  "long_description": "Lets Claude work inside your open Ableton Live Set. It reads the whole set in one call, creates tracks and groups with devices, plug-in presets, audio and MIDI clips, writes and edits notes, sets device parameters and automation, imports and exports audio and MIDI, and can run many steps in a single round trip (about 10 ms a call). Nothing is sent to Audial: the extension talks only to Live on this computer, over a local connection guarded by a token. Before first use, the Audial control-surface script has to be installed in Live and switched on (Settings, Link/Tempo/MIDI, Control Surface, Audial). The Audial Assist app does that for you; without the app, run the extension's install command (see the README). Requires Live 12 (some features need a recent 12.x).",
+  "author": {
+    "name": "Audial",
+    "email": "contact@audialmusic.ai",
+    "url": "https://audialmusic.ai"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AudialAI/audial-assist"
+  },
+  "homepage": "https://audialmusic.ai",
+  "support": "https://github.com/AudialAI/audial-assist/issues",
+  "icon": "icon.png",
+  "server": {
+    "type": "uv",
+    "entry_point": "server/main.py",
+    "mcp_config": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--directory",
+        "${__dirname}",
+        "server/main.py"
+      ]
+    }
+  },
+  "tools": "@TOOLS@",
+  "compatibility": {
+    "platforms": [
+      "darwin",
+      "win32"
+    ],
+    "runtimes": {
+      "python": ">=3.10"
+    }
+  },
+  "keywords": [
+    "ableton",
+    "live",
+    "music",
+    "daw",
+    "midi",
+    "audio",
+    "audial"
+  ],
+  "license": "Apache-2.0"
+}

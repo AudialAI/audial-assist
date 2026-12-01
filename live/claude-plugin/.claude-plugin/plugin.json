@@ -1,0 +1,33 @@
+{
+  "name": "audial-live",
+  "displayName": "Audial for Ableton Live",
+  "version": "0.1.8",
+  "description": "Work in your open Ableton Live Set from Claude: tracks, clips, notes, devices and presets, mixer, scenes, automation and the arrangement, plus audio and MIDI import and export. Runs on your computer and talks only to Live.",
+  "author": {
+    "name": "Audial",
+    "email": "contact@audialmusic.ai",
+    "url": "https://audialmusic.ai"
+  },
+  "homepage": "https://github.com/AudialAI/audial-assist/tree/main/live/claude-plugin#readme",
+  "repository": "https://github.com/AudialAI/audial-assist",
+  "license": "Apache-2.0",
+  "keywords": [
+    "ableton",
+    "live",
+    "daw",
+    "music-production",
+    "midi",
+    "audio"
+  ],
+  "icon": "./icon.png",
+  "documentationUrl": "https://github.com/AudialAI/audial-assist/tree/main/live/claude-plugin#readme",
+  "supportUrl": "https://github.com/AudialAI/audial-assist/issues",
+  "privacyPolicyUrl": "https://www.audialmusic.ai/legal/privacy",
+  "termsOfServiceUrl": "https://www.audialmusic.ai/legal/terms",
+  "network": {
+    "hosts": [
+      "pypi.org",
+      "files.pythonhosted.org"
+    ]
+  }
+}

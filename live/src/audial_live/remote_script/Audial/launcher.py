@@ -1,0 +1,32 @@
+"""Open the Audial Assist desktop app when Live starts, if the app asked for that (its "Open with Live" toggle
+writes ~/.audial/live/open-app.json). Runs inside Live, so stdlib only and never raises."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+FLAG_PATH = os.path.join(os.path.expanduser("~"), ".audial", "live", "open-app.json")
+_BUNDLE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]{0,200}$")
+
+
+def open_app_if_requested(flag_path=FLAG_PATH, popen=subprocess.Popen, platform=sys.platform):
+    """True if it started the app."""
+    try:
+        with open(flag_path) as f:
+            cfg = json.load(f)
+        if platform == "darwin":
+            bundle = cfg.get("mac_bundle_id")
+            if not isinstance(bundle, str) or not _BUNDLE_ID.match(bundle):
+                return False
+            popen(["open", "-g", "-b", bundle])
+            return True
+        if platform == "win32":
+            exe = cfg.get("win_exe")
+            if not isinstance(exe, str) or not exe.lower().endswith(".exe"):
+                return False
+            popen([exe])
+            return True
+    except Exception:
+        return False
+    return False

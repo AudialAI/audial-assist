@@ -1,0 +1,17 @@
+#!/bin/sh
+# Audial Assist: forwards an agent's hook or notify payload to the app and prints the app's reply (which a
+# UserPromptSubmit hook adds to the agent's context). Usage: audial-hook <agent> <event> [json]
+# The body is the third argument when given (Codex notify), otherwise stdin (Claude Code hooks). Always exits 0,
+# so the agent never stalls or fails because the app is closed.
+agent="$1"
+event="$2"
+[ -n "$AUDIAL_APP_SOCKET" ] || exit 0
+[ -S "$AUDIAL_APP_SOCKET" ] || exit 0
+if [ $# -ge 3 ]; then
+  body="$3"
+else
+  body="$(cat)"
+fi
+printf '%s' "$body" | curl -s --max-time 3 --unix-socket "$AUDIAL_APP_SOCKET" \
+  -H 'content-type: application/json' --data-binary @- "http://hub/hook/$agent/$event?launch=${AUDIAL_LAUNCH_ID:-}" 2>/dev/null
+exit 0

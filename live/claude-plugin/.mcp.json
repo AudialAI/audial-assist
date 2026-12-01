@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "audial-live": {
+      "command": "uvx",
+      "args": ["audial-live==0.1.8"]
+    }
+  }
+}

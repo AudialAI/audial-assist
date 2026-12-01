@@ -1,0 +1,12 @@
+# gitleaks (https://github.com/gitleaks/gitleaks): the default rules, plus the two kinds of value in this repository
+# that look like keys and aren't secret:
+# - PostHog's project key (phc_…) in src/main/telemetry/client.ts: a public, write-only ingestion key, the same one
+#   audialmusic.ai's pages carry (TELEMETRY.md);
+# - the placeholder Audial keys in the tests (aud_0123456789abcdef_…).
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Public PostHog ingestion key and test placeholder keys"
+regexTarget = "match"
+regexes = ['''phc_[A-Za-z0-9]{20,}''', '''aud_0123456789abcdef_''']

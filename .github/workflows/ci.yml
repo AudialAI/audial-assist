@@ -1,0 +1,139 @@
+name: CI
+
+# Typecheck, unit tests and end-to-end tests (the real app, with fake Live, fake assistants and a fake uv) on macOS
+# and Windows, and the Windows installer (unsigned NSIS, plus latest.yml for updates) as an artifact. There is no
+# Windows machine of our own: this is the Windows build box. scripts/release.mjs downloads the installer from the run
+# for the commit it releases. The Live tools (live/) get their tests, lint and wheel build, and every file and commit
+# message is checked for secrets and for words that must not be published. The only secret used is that list of
+# words, which a fork's pull request doesn't get (the check is then skipped; gitleaks still runs).
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - run: npx vitest run test/unit
+      - run: npm run build
+      - name: End-to-end tests
+        run: npx playwright test
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.os }}
+          path: test-results/
+          if-no-files-found: ignore
+
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: uv for Windows (sha256-checked)
+        run: node scripts/fetch-uv.mjs
+      - run: npm run build
+      - name: NSIS installer (unsigned), no publishing
+        # node-pty ships N-API prebuilds for win32-x64, so nothing is compiled here.
+        shell: bash
+        run: npx electron-builder --win nsis --x64 --publish never -c.npmRebuild=false
+      - name: Checks and .sha256
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem dist-app -Filter "Audial-Assist-Setup-*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "no installer in dist-app" }
+          foreach ($f in @("dist-app/latest.yml", "$($exe.FullName).blockmap", "dist-app/win-unpacked/resources/bin/uv.exe",
+                           "dist-app/win-unpacked/resources/app-update.yml", "dist-app/win-unpacked/resources/hooks/audial_hook.py")) {
+            if (-not (Test-Path $f)) { throw "missing: $f" }
+          }
+          $wheel = Get-ChildItem dist-app/win-unpacked/resources/python -Filter "audial_live-*.whl"
+          if (-not $wheel) { throw "no audial-live wheel in the app" }
+          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
+          [IO.File]::WriteAllText("$($exe.FullName).sha256", "$hash  $($exe.Name)`n")
+          Get-Content dist-app/latest.yml
+          Write-Host "sha256 $hash"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: |
+            dist-app/Audial-Assist-Setup-*.exe
+            dist-app/Audial-Assist-Setup-*.exe.blockmap
+            dist-app/Audial-Assist-Setup-*.exe.sha256
+            dist-app/latest.yml
+          if-no-files-found: error
+          retention-days: 30
+
+  live:
+    name: live tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: live
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v10
+      - run: uv sync --frozen
+      - run: uv run ruff check
+      - run: uv run pytest
+      - run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audial-live-dist
+          path: live/dist/
+          if-no-files-found: error
+          retention-days: 14
+
+  content:
+    name: secrets and private words
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: gitleaks, the whole history (sha256-checked download)
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gl.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" git --no-banner --redact -c .gitleaks.toml .
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --redact -c .gitleaks.toml --max-archive-depth 2 .
+      - name: words that must not be published (the list is a secret)
+        env:
+          PUBLIC_DENYLIST: ${{ secrets.PUBLIC_DENYLIST }}
+        run: |
+          if [ -z "$PUBLIC_DENYLIST" ]; then echo "no list (a fork's pull request): skipped"; exit 0; fi
+          printf '%s\n' "$PUBLIC_DENYLIST" > "$RUNNER_TEMP/deny.txt"
+          scripts/check-words.sh "$RUNNER_TEMP/deny.txt"

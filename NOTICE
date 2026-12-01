@@ -1,0 +1,11 @@
+Audial Assist
+Copyright 2026 Audial
+
+This product includes software developed by Audial (https://audialmusic.ai).
+
+The Audial name and logo and the name "Audial Assist" are trademarks of Audial and
+are not licensed under the Apache License; see TRADEMARKS.md. Ableton and Live are
+trademarks of Ableton AG; this project is not affiliated with or endorsed by Ableton.
+
+The bundled audial-live wheel (resources/python/) is Apache-2.0 software by Audial;
+its own LICENSE and NOTICE are inside the wheel.

@@ -1,0 +1,158 @@
+import { useEffect, useState } from "react";
+import { APP_NAME, CONTACT } from "../../shared/brand";
+import type { AgentId, AgentInfo, AudialStatus, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
+import { AGENT_NAMES } from "../../shared/types";
+import { YouBringTheAi } from "../onboarding/byoAi";
+import { UsageSettings } from "../usage/Usage";
+import { SIGN_IN_STEPS } from "../onboarding/Onboarding";
+import { audialLine } from "./audial";
+import { AudialCode } from "./AudialCode";
+import { UpdateSettings } from "./Updates";
+
+/** New chat asks first: the conversation can't be reopened afterwards (what changed in Live stays). */
+export function NewChat({ agent, onClose }: { agent: AgentId | null; onClose: () => void }) {
+  const name = agent ? AGENT_NAMES[agent] : "The assistant";
+  return (
+    <div className="dialog" role="dialog" aria-label="New chat">
+      <h3>Start a new chat?</h3>
+      <p className="small">
+        This chat closes. The assistant stops, and a new chat starts empty: {name} won't remember this conversation.
+        What it changed in Live stays.
+      </p>
+      <div className="row">
+        <button onClick={onClose}>Cancel</button>
+        <button className="primary" autoFocus onClick={() => { onClose(); void window.audial.newChat(); }}>Start a new chat</button>
+      </div>
+    </div>
+  );
+}
+
+export function SwitchAgent({ current, onClose }: { current: AgentId | null; onClose: () => void }) {
+  const [agents, setAgents] = useState<AgentInfo[] | null>(null);
+  useEffect(() => { void window.audial.detectAgents().then(setAgents); }, []);
+  return (
+    <div className="dialog" role="dialog" aria-label="Switch AI">
+      <h3>Switch AI</h3>
+      <p className="muted small">The other assistant starts in this set's folder and picks up from PROJECT.md.</p>
+      {(["claude", "codex", "opencode"] as AgentId[]).map((id) => {
+        const a = agents?.find((x) => x.id === id);
+        return (
+          <button key={id} disabled={!a?.path || id === current}
+            onClick={async () => { await window.audial.switchAgent(id); onClose(); }}>
+            {AGENT_NAMES[id]}{id === current ? " (running)" : a ? (a.path ? "" : " (not installed)") : "…"}
+          </button>
+        );
+      })}
+      <button className="link" onClick={onClose}>Close</button>
+    </div>
+  );
+}
+
+export function Help({ agent, onClose }: { agent: AgentId | null; onClose: () => void }) {
+  return (
+    <div className="dialog" role="dialog" aria-label="Help">
+      <h3>Help</h3>
+      {agent && (
+        <>
+          <h4>Signing in to {AGENT_NAMES[agent]}</h4>
+          <ol className="checklist small">{SIGN_IN_STEPS[agent].map((s, i) => <li key={i}>{s.replace(/\*\*/g, "")}</li>)}</ol>
+        </>
+      )}
+      <YouBringTheAi />
+      <h4>Connecting Live</h4>
+      <ol className="checklist small">
+        <li>In Live: Settings → Link, Tempo &amp; MIDI → Control Surface → choose Audial.</li>
+        <li>If it isn't in the list, quit and reopen Live.</li>
+      </ol>
+      <h4>Hit your plan's limit?</h4>
+      <p className="small">Click <b>Switch AI</b> to carry on with another assistant in the same set.</p>
+      <ReportProblem />
+      <button className="link" onClick={onClose}>Close</button>
+    </div>
+  );
+}
+
+const SAVED_IN: Record<NonNullable<ProblemReport>["where"], string> = {
+  downloads: "in your Downloads folder", desktop: "on your Desktop", temp: "in a temporary folder",
+};
+
+/** Help's Report a problem: the main process saves a report, shows it and opens an email draft to Audial. The app sends
+ * nothing itself; the producer attaches the file and sends it, or doesn't. */
+function ReportProblem() {
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<{ report: ProblemReport } | null>(null);
+  const report = async () => {
+    setBusy(true);
+    try { setDone({ report: await window.audial.reportProblem() }); }
+    catch { setDone({ report: null }); }
+    finally { setBusy(false); }
+  };
+  const r = done?.report;
+  return (
+    <>
+      <h4>Something not working?</h4>
+      <p className="small">
+        <b>Report a problem</b> saves a file with the app's versions, its last error and the end of its log, and opens
+        an email to Audial for you to send. It never holds what you typed, or set, track or file names, and the app
+        sends nothing itself.
+      </p>
+      <button disabled={busy} onClick={() => void report()}>Report a problem</button>
+      {done && (
+        <div role="status" className="small">
+          {r ? <>
+            <p>Saved <b>{r.name}</b> {SAVED_IN[r.where]}. Attach it to the email.</p>
+            <p className="muted">No email opened? Write to {CONTACT}.</p>
+          </> : <p className="bad">Couldn't save the report. Write to {CONTACT} and say what went wrong.</p>}
+        </div>
+      )}
+    </>
+  );
+}
+
+const STYLES: [ChatStyle, string][] = [["chat", "Chat (recommended)"], ["terminal", "Terminal"]];
+
+export function SettingsDialog({ onClose }: { onClose: () => void }) {
+  const [s, setS] = useState<Settings | null>(null);
+  const [audial, setAudial] = useState<AudialStatus | null>(null);
+  const [start, setStart] = useState<{ freedom: Freedom; chatStyle: ChatStyle } | null>(null);
+  useEffect(() => {
+    void window.audial.getSettings().then((x) => { setS(x); setStart({ freedom: x.freedom, chatStyle: x.chatStyle }); });
+    void window.audial.audialStatus().then(setAudial);
+  }, []);
+  if (!s) return null;
+  const labels = window.audial.freedomLabels;
+  const save = async (patch: Partial<Settings>) => { setS({ ...s, ...patch }); setS(await window.audial.saveSettings(patch)); };
+  return (
+    <div className="dialog" role="dialog" aria-label="Settings">
+      <h3>Settings</h3>
+      <h4>How should the assistant change your set?</h4>
+      {(Object.keys(labels) as Freedom[]).map((f) => (
+        <label key={f} className="radio">
+          <input type="radio" name="freedom-setting" checked={s.freedom === f} onChange={() => void save({ freedom: f })} /> {labels[f]}
+        </label>
+      ))}
+      <h4>Show the assistant as</h4>
+      {STYLES.map(([style, label]) => (
+        <label key={style} className="radio">
+          <input type="radio" name="style-setting" checked={s.chatStyle === style} onChange={() => void save({ chatStyle: style })} /> {label}
+        </label>
+      ))}
+      {(s.freedom !== start?.freedom || s.chatStyle !== start?.chatStyle) && (
+        <button className="primary" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
+      )}
+      <label className="check">
+        <input type="checkbox" checked={s.openWithLive} onChange={(e) => { const on = e.target.checked; setS({ ...s, openWithLive: on }); void window.audial.setOpenWithLive(on); }} />
+        Open {APP_NAME} when Live starts
+      </label>
+      <h4>Audial</h4>
+      {audial && <p className="small">{audialLine(audial)}</p>}
+      {audial?.signedIn
+        ? <button onClick={async () => setAudial(await window.audial.audialSignOut())}>Sign this computer out of Audial</button>
+        : <button onClick={async () => setAudial(await window.audial.audialSignIn())}>Sign in to Audial</button>}
+      <AudialCode />
+      <UsageSettings />
+      <UpdateSettings />
+      <button className="link" onClick={onClose}>Close</button>
+    </div>
+  );
+}

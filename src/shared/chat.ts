@@ -1,0 +1,158 @@
+// The chat view's data model and the pure reducer that builds it from an agent's events. Each agent adapter turns
+// its CLI's structured output into ChatEvents; the renderer and the main process both fold them with applyChatEvent.
+import type { Attached } from "./attach";
+
+export type ChatDecision = "once" | "always" | "deny";
+
+/** For values from the window: anything but the three answers a card offers is ignored. */
+export function isChatDecision(d: unknown): d is ChatDecision {
+  return d === "once" || d === "always" || d === "deny";
+}
+export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
+export type PermissionStatus = "pending" | "allowed" | "denied" | "expired";
+
+export type ChatPart =
+  | { kind: "text"; id: string; text: string }
+  | { kind: "thinking"; id: string; text: string }
+  | { kind: "tool"; id: string; name: string; title: string; detail: string; status: ToolStatus; output: string }
+  | { kind: "permission"; id: string; title: string; detail: string; status: PermissionStatus; canAlways: boolean }
+  | { kind: "error"; id: string; text: string }
+  | { kind: "stopped"; id: string };
+
+export interface ChatItem { id: string; role: "user" | "assistant"; at: number; text: string; files: Attached[]; parts: ChatPart[] }
+/** exited: the assistant's process ended by itself (not stopped by the app); nothing can be sent until a restart. */
+export interface ChatState { items: ChatItem[]; working: boolean; ready: boolean; model: string | null; exited: boolean }
+export interface ChatModel { id: string; label: string }
+/** images: absolute paths. */
+export interface ChatInput { text: string; images: string[] }
+
+export type ChatEvent =
+  | { type: "ready"; model: string | null }
+  /** Only ChatSession emits this. */
+  | { type: "user"; id: string; at: number; text: string; files: Attached[] }
+  | { type: "text"; id: string; delta?: string; text?: string }
+  | { type: "thinking"; id: string; delta?: string; text?: string }
+  | { type: "tool"; id: string; name?: string; title?: string; detail?: string; status?: ToolStatus; output?: string }
+  | { type: "permission"; id: string; title: string; detail: string; canAlways: boolean }
+  | { type: "permission-done"; id: string; status: "allowed" | "denied" | "expired" }
+  | { type: "error"; text: string }
+  | { type: "turn-end"; stopped: boolean }
+  | { type: "model"; model: string | null }
+  /** Only ChatSession emits this, when the assistant's process ends without the app stopping it. */
+  | { type: "exited" };
+
+export const MAX_OUTPUT = 4000;
+export const MAX_ITEMS = 300;
+
+export function emptyChat(): ChatState {
+  return { items: [], working: false, ready: false, model: null, exited: false };
+}
+
+/** "mcp__audial-live__set_tempo" -> "Set tempo"; "analyzeAudio" -> "Analyze audio". */
+export function toolLabel(name: string): string {
+  const bare = name.replace(/^mcp__.+?__/, "").replace(/^(?:audial-live_|audial_)/, "");
+  const words = bare.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\s]+/g, " ").trim().toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function clipOutput(s: string): string {
+  return s.length > MAX_OUTPUT ? s.slice(0, MAX_OUTPUT) + "…" : s;
+}
+
+function upsert(parts: ChatPart[], id: string, make: () => ChatPart, change: (p: ChatPart) => ChatPart): ChatPart[] {
+  const i = parts.findIndex((p) => p.id === id);
+  if (i < 0) return [...parts, make()];
+  return parts.map((p, j) => (j === i ? change(p) : p));
+}
+
+const FINAL: ToolStatus[] = ["done", "error", "denied", "stopped"];
+
+function push(items: ChatItem[], item: ChatItem): ChatItem[] {
+  const next = [...items, item];
+  return next.length > MAX_ITEMS ? next.slice(next.length - MAX_ITEMS) : next;
+}
+
+/** Items with the assistant item of the current turn edited, creating it when the last item isn't one. */
+function editAssistant(s: ChatState, edit: (parts: ChatPart[]) => ChatPart[]): ChatState {
+  const last = s.items[s.items.length - 1];
+  if (last && last.role === "assistant") {
+    const items = s.items.slice();
+    items[items.length - 1] = { ...last, parts: edit(last.parts) };
+    return { ...s, items };
+  }
+  const lastUser = [...s.items].reverse().find((i) => i.role === "user");
+  // The user message's time, so folding the same events again (a window catching up) gives the same state.
+  const item: ChatItem = { id: `a-${lastUser ? lastUser.id : 0}`, role: "assistant", at: lastUser?.at ?? 0, text: "", files: [], parts: edit([]) };
+  return { ...s, items: push(s.items, item) };
+}
+
+function streamed(e: { delta?: string; text?: string }, old: string): string {
+  return e.text !== undefined ? e.text : old + (e.delta ?? "");
+}
+
+export function applyChatEvent(s: ChatState, e: ChatEvent): ChatState {
+  switch (e.type) {
+    case "ready": return { ...s, ready: true, exited: false, model: e.model };
+    case "exited": return { ...s, ready: false, working: false, exited: true };
+    case "model": return { ...s, model: e.model };
+    case "user":
+      return { ...s, working: true, items: push(s.items, { id: e.id, role: "user", at: e.at, text: e.text, files: e.files, parts: [] }) };
+    case "text":
+    case "thinking": {
+      const kind = e.type;
+      return editAssistant(s, (parts) => upsert(parts, e.id,
+        () => ({ kind, id: e.id, text: streamed(e, "") }),
+        (p) => (p.kind === kind ? { ...p, text: streamed(e, p.text) } : p)));
+    }
+    case "tool":
+      return editAssistant(s, (parts) => upsert(parts, e.id,
+        () => ({
+          kind: "tool", id: e.id, name: e.name ?? "", title: e.title ?? toolLabel(e.name ?? ""), detail: e.detail ?? "",
+          status: e.status ?? "running", output: clipOutput(e.output ?? ""),
+        }),
+        (p) => {
+          if (p.kind !== "tool") return p;
+          const status = e.status && !(FINAL.includes(p.status) && e.status === "running") ? e.status : p.status;
+          return {
+            ...p, name: e.name ?? p.name, title: e.title ?? p.title, detail: e.detail ?? p.detail, status,
+            output: e.output !== undefined ? clipOutput(e.output) : p.output,
+          };
+        }));
+    case "permission":
+      return editAssistant(s, (parts) => parts.some((p) => p.id === e.id) ? parts
+        : [...parts, { kind: "permission", id: e.id, title: e.title, detail: e.detail, status: "pending", canAlways: e.canAlways }]);
+    case "permission-done": {
+      const last = s.items[s.items.length - 1];
+      const open = last && last.role === "assistant"
+        && last.parts.some((p) => p.kind === "permission" && p.id === e.id && p.status === "pending");
+      if (!open) return s;
+      return editAssistant(s, (parts) => parts.map((p) =>
+        p.kind === "permission" && p.id === e.id && p.status === "pending" ? { ...p, status: e.status } : p));
+    }
+    case "error":
+      return editAssistant(s, (parts) => [...parts, { kind: "error", id: `e-${parts.length}`, text: e.text }]);
+    case "turn-end": {
+      const last = s.items[s.items.length - 1];
+      const hasTurn = last !== undefined && last.role === "assistant";
+      if (!hasTurn && !e.stopped) return { ...s, working: false };
+      const next = editAssistant(s, (parts) => {
+        const closed = parts.map((p): ChatPart =>
+          p.kind === "tool" && p.status === "running" ? { ...p, status: e.stopped ? "stopped" : "done" }
+          : p.kind === "permission" && p.status === "pending" ? { ...p, status: "expired" }
+          : p);
+        return e.stopped ? [...closed, { kind: "stopped", id: `s-${closed.length}` }] : closed;
+      });
+      return { ...next, working: false };
+    }
+  }
+}
+
+/** A transcript saved mid-reply (by an older version, or a crash): nothing in it is still running or waiting for an answer. */
+export function settledItems(items: ChatItem[]): ChatItem[] {
+  const open = (p: ChatPart) => (p.kind === "tool" && p.status === "running") || (p.kind === "permission" && p.status === "pending");
+  return items.map((it) => (!it.parts.some(open) ? it : {
+    ...it,
+    parts: it.parts.map((p): ChatPart => p.kind === "tool" && p.status === "running" ? { ...p, status: "stopped" }
+      : p.kind === "permission" && p.status === "pending" ? { ...p, status: "expired" } : p),
+  }));
+}
