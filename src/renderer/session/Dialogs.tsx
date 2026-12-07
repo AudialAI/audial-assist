@@ -142,7 +142,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         <button className="btn-run" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
       )}
       <h4>Appearance</h4>
-      <div role="radiogroup" aria-label="Appearance">
+      <div className="radios" role="radiogroup" aria-label="Appearance">
         {APPEARANCE_CHOICES.map(([a, label]) => (
           <label key={a} className="radio">
             <input type="radio" name="appearance-setting" checked={s.appearance === a} onChange={() => void save({ appearance: a })} /> {label}

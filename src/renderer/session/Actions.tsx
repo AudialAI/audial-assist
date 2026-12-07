@@ -30,11 +30,11 @@ export function QuickActions({ audial, paste, signIn, live }: { audial: AudialSt
   return (
     <div className="quick">
       {QUICK.map((a) => a.label === ALIGN
-        ? <button key={a.label} aria-expanded={aligning} title={a.prompt} onClick={() => setAligning((v) => !v)}>{a.label}</button>
+        ? <button key={a.label} className="btn-quiet" aria-expanded={aligning} title={a.prompt} onClick={() => setAligning((v) => !v)}>{a.label}</button>
         : a.choices && !(a.audial && !audial.signedIn)
         ? <ChoiceButton key={a.label} label={a.label} choices={a.choices} onPick={(t) => use(a.id, t)} title={a.prompt} />
         : (
-          <button key={a.label} onClick={() => (a.audial && !audial.signedIn ? signIn() : use(a.id, a.prompt))}
+          <button key={a.label} className="btn-quiet" onClick={() => (a.audial && !audial.signedIn ? signIn() : use(a.id, a.prompt))}
             title={a.audial && !audial.signedIn ? "Needs an Audial sign-in" : a.prompt}>
             {a.audial && !audial.signedIn && <Icon name="lock" size={13} />}{a.label}
           </button>
@@ -48,7 +48,7 @@ export function QuickActions({ audial, paste, signIn, live }: { audial: AudialSt
 export function AddFiles({ onFiles }: { onFiles: (f: Attached[]) => void }) {
   return (
     <div className="drop" data-testid="add-files">
-      <button onClick={() => void window.audial.pickFiles().then((f) => { if (f.length) onFiles(f); })}>Add files…</button>
+      <button className="btn-quiet" onClick={() => void window.audial.pickFiles().then((f) => { if (f.length) onFiles(f); })}>Add files…</button>
       <span className="muted small">or drop audio, MIDI or images anywhere in this window</span>
     </div>
   );

@@ -66,7 +66,7 @@ export function AlignPicker({ live, request, onClose }: {
           </>
         )}
       <div className="align-row">
-        <button className="primary" onClick={go} disabled={!midi || !audio}>Align</button>
+        <button className="btn-run" onClick={go} disabled={!midi || !audio}>Align</button>
         <button className="link" onClick={() => onClose()}>Cancel</button>
       </div>
     </div>

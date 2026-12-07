@@ -75,7 +75,7 @@ export function Cards({ turns, undoableId, live }: { turns: Turn[]; undoableId: 
               <span className="muted small">{AGENT_NAMES[t.agent]} · {t.endedAt ? new Date(t.endedAt).toLocaleTimeString() : "working…"}</span>
               {t.undone && <span className="muted small">undone</span>}
               {t.split && <span className="muted small" title="The assistant paused long enough for Live to close its undo step">no single undo: use Live's {KEYS.liveUndo}</span>}
-              {undoableId === t.id && <button disabled={busy} onClick={() => void undo()}>Undo this turn</button>}
+              {undoableId === t.id && <button className="btn-quiet" disabled={busy} onClick={() => void undo()}>Undo this turn</button>}
             </div>
             {shown.map((c) => <CardView key={c.id} c={c} live={live} playingNow={c.id === starter} />)}
             {reads > 0 && <div className="muted small">{reads} read{reads === 1 ? "" : "s"} of the set</div>}

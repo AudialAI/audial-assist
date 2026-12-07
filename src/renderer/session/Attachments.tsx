@@ -89,7 +89,7 @@ export function Attachments({ files, setFiles, audial, paste, signIn }: {
               onPick={(p) => { paste(p); setFiles([]); }} />;
           }
           return (
-            <button key={a.id} className={a.id === "add" ? "primary" : undefined} title={lock ? "Needs an Audial sign-in" : a.prompt}
+            <button key={a.id} className={a.id === "add" ? "btn-run" : "btn-quiet"} title={lock ? "Needs an Audial sign-in" : a.prompt}
               onClick={() => { if (lock) signIn(); else { paste(a.prompt); setFiles([]); } }}>
               {lock && <Icon name="lock" size={13} />}{a.label}
             </button>

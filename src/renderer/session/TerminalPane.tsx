@@ -4,6 +4,16 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
 
+/**
+ * The terminal is dark in both themes: the agents draw colours meant for a dark ground. The ground matches `.terminal` in
+ * styles.css. The ANSI colours are xterm's own, except the three that fall under 3:1 on that ground (black 1.5:1,
+ * bright black 2.5:1, magenta 2.8:1), which are lightened to 3.9:1, 5.4:1 and 4.5:1.
+ */
+export const TERMINAL_THEME = {
+  background: "#141414", foreground: "#F2F2F2", cursor: "#F2F2F2", selectionBackground: "#3D3D3D",
+  black: "#6E7476", brightBlack: "#8A8C86", magenta: "#9A6EA3",
+} as const;
+
 export function TerminalPane() {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -11,7 +21,7 @@ export function TerminalPane() {
     const term = new Terminal({
       fontFamily: "Menlo, 'SF Mono', Monaco, monospace", fontSize: 12.5, cursorBlink: true, scrollback: 5000,
       allowProposedApi: true, macOptionIsMeta: true,
-      theme: { background: "#0a0e15", foreground: "#e2e8f0", cursor: "#818cf8", selectionBackground: "#2e3566" }, // styles.css --code-bg, --text, --accent
+      theme: TERMINAL_THEME,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

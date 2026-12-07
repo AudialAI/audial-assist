@@ -14,7 +14,7 @@ function PanelToggle({ panel }: { panel: PanelControl }) {
   const n = panel.notices;
   const label = panel.open ? "Hide side panel" : n > 0 ? `Show side panel (${n} notice${n === 1 ? "" : "s"})` : "Show side panel";
   return (
-    <button className="panel-toggle" aria-label={label} title={label} aria-expanded={panel.open} aria-controls="side-panel" onClick={panel.toggle}>
+    <button className="btn-square panel-toggle" aria-label={label} title={label} aria-expanded={panel.open} aria-controls="side-panel" onClick={panel.toggle}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden focusable="false">
         <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
         <path d="M10 2.5v11" stroke="currentColor" />
@@ -50,11 +50,11 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
           <Brand />
           <div className="strip-info">
             <span><span className="status-dot bad" aria-hidden /> Live isn't connected</span>
-            <button onClick={() => setFix(!fix)}>Fix</button>
+            <button className="btn-quiet" onClick={() => setFix(!fix)}>Fix</button>
           </div>
-          <button onClick={onSwitch}>Switch AI</button>
-          <button onClick={onSettings}>Settings</button>
-          <button onClick={onHelp}>Help</button>
+          <button className="btn-quiet" onClick={onSwitch}>Switch AI</button>
+          <button className="btn-quiet" onClick={onSettings}>Settings</button>
+          <button className="btn-quiet" onClick={onHelp}>Help</button>
           <PanelToggle panel={panel} />
         </div>
         {fix && (
@@ -82,10 +82,10 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
           {t && <Name testId="strip-track" text={`track: ${t.name}`} />}
           {c && <Name testId="strip-clip" text={`clip: ${c.name || "(unnamed)"}`} />}
         </div>
-        <button onClick={onNewChat}>New chat</button>
-        <button onClick={onSwitch}>Switch AI</button>
-        <button onClick={onSettings}>Settings</button>
-        <button onClick={onHelp}>Help</button>
+        <button className="btn-quiet" onClick={onNewChat}>New chat</button>
+        <button className="btn-quiet" onClick={onSwitch}>Switch AI</button>
+        <button className="btn-quiet" onClick={onSettings}>Settings</button>
+        <button className="btn-quiet" onClick={onHelp}>Help</button>
         <PanelToggle panel={panel} />
       </div>
       {nudgeSave && <div className="nudge">Save your set in Live ({KEYS.liveSave}) to keep this chat with it.</div>}

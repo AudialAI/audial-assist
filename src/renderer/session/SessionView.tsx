@@ -150,10 +150,10 @@ function NoticeCard({ n, signIn }: { n: Notice; signIn: () => Promise<void> }) {
   return (
     <div className={`notice ${n.kind}`}>
       <span>{n.text}</span>
-      {n.kind === "tools-failed" && <button disabled={busy} onClick={reconnect}>{busy ? "Reconnecting…" : "Reconnect"}</button>}
-      {n.kind === "audial-plan" && <button onClick={() => void window.audial.openExternal(siteLink("/pricing", "plan-notice"))}>See plans</button>}
-      {n.kind === "audial-signed-out" && <button onClick={() => void signIn()}>Sign in again</button>}
-      {n.kind === "agent-exited" && <button onClick={() => void window.audial.restartAgent()}>Restart</button>}
+      {n.kind === "tools-failed" && <button className="btn-quiet" disabled={busy} onClick={reconnect}>{busy ? "Reconnecting…" : "Reconnect"}</button>}
+      {n.kind === "audial-plan" && <button className="btn-quiet" onClick={() => void window.audial.openExternal(siteLink("/pricing", "plan-notice"))}>See plans</button>}
+      {n.kind === "audial-signed-out" && <button className="btn-quiet" onClick={() => void signIn()}>Sign in again</button>}
+      {n.kind === "agent-exited" && <button className="btn-quiet" onClick={() => void window.audial.restartAgent()}>Restart</button>}
       <button className="link" onClick={() => void window.audial.dismissNotice(n.id)}>Dismiss</button>
     </div>
   );

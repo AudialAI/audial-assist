@@ -35,10 +35,10 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
       </div>
       {detail && <pre className="perm-detail">{detail}</pre>}
       <div className="perm-actions">
-        <button className="primary" disabled={sent} onClick={() => answer("once")}>Allow once</button>
-        {part.canAlways && <button disabled={sent} onClick={() => answer("always")}
+        <button className="btn-run" disabled={sent} onClick={() => answer("once")}>Allow once</button>
+        {part.canAlways && <button className="btn-quiet" disabled={sent} onClick={() => answer("always")}
           title="Don't ask again for this until the assistant restarts">Always allow</button>}
-        <button className="deny" disabled={sent} onClick={() => answer("deny")}>Deny</button>
+        <button className="btn-quiet deny" disabled={sent} onClick={() => answer("deny")}>Deny</button>
       </div>
     </div>
   );

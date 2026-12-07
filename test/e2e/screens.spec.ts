@@ -1,4 +1,4 @@
-// Screenshot comparisons of the first run, the startup gate, the dialogs and the update banner, in both themes.
+// Screenshot comparisons of the first run, the startup gate, the dialogs, the update banner and the session view, in both themes.
 // Font rendering differs between systems, so the baselines are macOS-only.
 // Update them with: npm run build && npx playwright test test/e2e/screens.spec.ts --update-snapshots
 import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
@@ -103,6 +103,7 @@ for (const theme of THEMES) {
     await resize(app, w); await setTheme(app, w, theme);
     await expect.poll(() => agentStarts(f.agentLog).length).toBe(1);
     await expect(w.getByText("What are we making?")).toBeVisible();
+    await expect(w.getByRole("button", { name: /^Model:/ })).toBeVisible(); // the model line under the message box changes its height
 
     const strip = w.getByTestId("live-strip");
     for (const [button, name, dialog] of [["Settings", "settings", "Settings"], ["New chat", "new-chat", "New chat"], ["Switch AI", "switch-ai", "Switch AI"], ["Help", "help", "Help"]] as const) {
@@ -116,5 +117,80 @@ for (const theme of THEMES) {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send("update:changed", { state: "ready", version: "99.0.0", waiting: false }));
     await expect(w.getByRole("status", { name: "Update" })).toContainText("99.0.0 is ready");
     await shot(w, "update-banner-ready", theme);
+  });
+
+  /** An onboarded user on the chat (or terminal) with Live connected to a set. */
+  const session = async (chatStyle: "chat" | "terminal", connected = true) => {
+    const home = tempHome();
+    const f = fakeBin(home);
+    fs.mkdirSync(appDir(home), { recursive: true });
+    fs.writeFileSync(path.join(appDir(home), "settings.json"), JSON.stringify({ agent: "claude", freedom: "free", openWithLive: false, onboarded: true, chatStyle }));
+    if (connected) {
+      live = new FakeLive(path.join(home, ".audial", "live", "session.json"));
+      await live.start();
+      live.setState({ tempo: 124, name: "Sunrise", selected_track: { index: 3, name: "Lead vocal", kind: "audio" } });
+    }
+    app = await launch(home, appEnv(home, f));
+    const w = await app.firstWindow();
+    await resize(app, w); await setTheme(app, w, theme);
+    if (connected) await expect.poll(() => agentStarts(f.agentLog).length).toBe(1); // without Live the assistant waits
+    return w;
+  };
+  const stripShot = async (w: Page, name: string) => {
+    await w.evaluate(() => document.fonts.ready);
+    await w.mouse.move(430, 560);
+    await w.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await expect(w.getByTestId("live-strip")).toHaveScreenshot(`${name}-${theme}.png`, { maxDiffPixelRatio: 0.002, animations: "disabled", caret: "hide" });
+  };
+
+  test(`session in ${theme}: panel, strip, drop overlay, empty chat, model menu, conversation`, async () => {
+    const w = await session("chat");
+    await expect(w.getByText("What are we making?")).toBeVisible();
+    await expect(w.getByTestId("strip-track")).toContainText("Lead vocal");
+    await expect(w.getByRole("button", { name: /^Model:/ })).toBeVisible(); // the model line under the message box changes its height
+    await expect(w.getByText("Not signed in to Audial")).toBeVisible(); // the panel has settled
+    await shot(w, "session-panel-open", theme);
+    await stripShot(w, "strip-connected");
+
+    const dt = await w.evaluateHandle(() => { const d = new DataTransfer(); d.items.add(new File(["x"], "take.wav")); return d; });
+    await w.getByTestId("composer").dispatchEvent("dragenter", { dataTransfer: dt });
+    await expect(w.getByText("Drop files for the assistant")).toBeVisible();
+    await shot(w, "session-drop-overlay", theme);
+    await w.getByTestId("composer").dispatchEvent("drop", { dataTransfer: dt });
+    await expect(w.getByText("Drop files for the assistant")).toHaveCount(0);
+
+    await w.getByRole("button", { name: "Hide side panel" }).click();
+    await expect(w.locator("#side-panel")).toBeHidden();
+    await shot(w, "session-empty", theme);
+
+    await w.getByRole("button", { name: /^Model:/ }).click();
+    await expect(w.getByRole("option").first()).toBeVisible();
+    await shot(w, "session-model-menu", theme);
+    await w.keyboard.press("Escape");
+
+    const box = w.getByTestId("composer").getByRole("textbox");
+    const say = async (text: string) => { await expect(box).toBeEnabled(); await box.fill(text); await box.press("Enter"); };
+    await say("steps");
+    await expect(w.getByTestId("msg-assistant").filter({ hasText: "All done." })).toHaveCount(1);
+    await expect(w.getByTestId("composer").getByRole("button", { name: "Stop" })).toHaveCount(0);
+    await say("ask");
+    await expect(w.getByTestId("permission")).toContainText("Run a command");
+    await shot(w, "session-chat", theme);
+  });
+
+  test(`session in ${theme}: terminal`, async () => {
+    const w = await session("terminal");
+    await expect(w.getByTestId("terminal")).toContainText("fake claude ready");
+    await w.getByRole("button", { name: "Show side panel" }).waitFor({ state: "hidden" }).catch(() => undefined);
+    await shot(w, "session-terminal", theme, [w.locator(".xterm-cursor, .xterm-helper-textarea")]);
+  });
+
+  test(`session in ${theme}: Live not connected`, async () => {
+    const w = await session("chat", false);
+    await expect(w.getByText("Live isn't connected")).toBeVisible();
+    await stripShot(w, "strip-disconnected");
+    await w.getByTestId("live-strip").getByRole("button", { name: "Fix", exact: true }).click();
+    await expect(w.getByText("Open Ableton Live.")).toBeVisible();
+    await shot(w, "session-live-disconnected", theme);
   });
 }
