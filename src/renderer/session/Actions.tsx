@@ -7,6 +7,7 @@ import type { QuickActionId } from "../../shared/telemetry";
 import type { AudialStatus, LiveState } from "../../shared/types";
 import { AlignPicker } from "./AlignPicker";
 import { ChoiceButton } from "./ChoiceButton";
+import { Icon } from "../icons/Icon";
 
 /** id: the panel's quick actions, for usage data (the chat's starter suggestions have none of their own). */
 export interface Quick { id?: QuickActionId; label: string; audial: boolean; prompt: string; choices?: Choice[] }
@@ -35,7 +36,7 @@ export function QuickActions({ audial, paste, signIn, live }: { audial: AudialSt
         : (
           <button key={a.label} onClick={() => (a.audial && !audial.signedIn ? signIn() : use(a.id, a.prompt))}
             title={a.audial && !audial.signedIn ? "Needs an Audial sign-in" : a.prompt}>
-            {a.audial && !audial.signedIn ? "🔒 " : ""}{a.label}
+            {a.audial && !audial.signedIn && <Icon name="lock" size={13} />}{a.label}
           </button>
         ))}
       {aligning && <AlignPicker live={live} request={alignRequest} onClose={(text) => { setAligning(false); if (text) use("align", text); }} />}

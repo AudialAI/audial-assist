@@ -1,5 +1,16 @@
+/* Audial Sans, the site's own typeface (a modified Comfortaa, SIL OFL 1.1; see NOTICE). Bundled: the CSP allows only the app's own files. */
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-ext-400.woff2") format("woff2"); unicode-range: U+0100-024F, U+0259, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-400.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-ext-500.woff2") format("woff2"); unicode-range: U+0100-024F, U+0259, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-500.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-ext-600.woff2") format("woff2"); unicode-range: U+0100-024F, U+0259, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-600.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-ext-700.woff2") format("woff2"); unicode-range: U+0100-024F, U+0259, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20CF, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Audial Sans"; font-style: normal; font-weight: 700; font-display: swap; src: url("../../resources/fonts/audial-sans/audial-sans-latin-700.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
 /* Colour tokens: audialmusic.ai's light and dark values. Light is the default; dark applies when the window's theme is
    dark (Electron sets prefers-color-scheme from the Appearance setting: System follows the computer). */
+
 :root {
   --c-canvas: #FFFFFF; --c-surface: #FFFFFF; --c-field: #EEECEE; --c-card: #F5F5F3; --c-line: #DCDCDC; --c-rule: #E5E5E3;
   --c-fg: #111111; --c-fg-muted: #555555; --c-fg-faint: #666666;
@@ -26,7 +37,7 @@
   --text: var(--c-fg); --muted: var(--c-fg-muted); --accent: var(--c-brand-green-deep); --accent-strong: var(--c-solid);
   --ok: var(--c-success); --warn: var(--c-warning); --bad: var(--c-danger); --code-bg: var(--c-card);
   --radius: 10px;
-  --font: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font: "Audial Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -144,6 +155,10 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .transcript::-webkit-scrollbar-thumb { background: var(--line); border-radius: 12px; border: 4px solid var(--bg); }
 .column { max-width: 760px; margin: 0 auto; padding: 28px 24px 28px; display: flex; flex-direction: column; gap: 26px; }
 .logo { flex: none; display: block; }
+.icon-svg { flex: none; vertical-align: -2px; }
+.icon-lock { margin-right: 5px; }
+.status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: currentColor; vertical-align: 0; }
+.status-dot.off { background: none; box-shadow: inset 0 0 0 1.5px currentColor; }
 
 .msg.user { display: flex; justify-content: flex-end; }
 .msg.user .bubble { max-width: 82%; background: var(--panel-2); border: 1px solid #ffffff08; border-radius: 20px; padding: 9px 15px; font-size: 14px; line-height: 1.55; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -211,12 +226,12 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .tool-glyph.done { color: var(--ok); }
 .tool-glyph.error { color: var(--bad); }
 .tool-glyph.denied { color: var(--warn); }
-.tool-glyph.stopped { color: var(--muted); font-size: 10px; }
+.tool-glyph.stopped { color: var(--muted); }
 .spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #ffffff22; border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .tool-title { flex: none; font-weight: 500; }
 .tool-detail { flex: 1; min-width: 0; font: 12px/1.4 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.tool-chevron { margin-left: auto; flex: none; color: var(--muted); transition: transform .15s; font-size: 15px; line-height: 1; }
+.tool-chevron { margin-left: auto; flex: none; display: inline-grid; color: var(--muted); transition: transform .15s; }
 .tool.open .tool-chevron { transform: rotate(90deg); }
 .tool-body { border-top: 1px solid var(--line); padding: 8px 11px 10px; display: grid; gap: 8px; }
 .tool-full, .tool-output { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }

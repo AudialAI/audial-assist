@@ -11,6 +11,7 @@ import { Logo } from "../chat/Logo";
 import { UsageChoiceStep } from "../usage/Usage";
 import { AUDIAL_PLAN_LINE, BYO_AI, BYO_LEAD, VendorLinks } from "./byoAi";
 import { KEYS } from "../keys";
+import { Icon } from "../icons/Icon";
 
 type Step = "welcome" | "usage" | "choose" | "install" | "signin" | "live" | "audial" | "freedom";
 
@@ -119,7 +120,7 @@ function Install({ agent, detect, onNext, onBack }: { agent: AgentId; detect: ()
       {state === "idle" && !link && <button className="primary" onClick={() => void start()}>Install</button>}
       {link && <p>Install it from <a href="#" onClick={(e) => { e.preventDefault(); void window.audial.openExternal(link); }}>its download page</a>, then come back.</p>}
       {state !== "idle" && <TerminalPane />}
-      {state === "done" && <p className="ok">✓ {AGENT_NAMES[agent]} {version} installed</p>}
+      {state === "done" && <p className="ok"><Icon name="check" size={14} /> {AGENT_NAMES[agent]} {version} installed</p>}
       {state === "failed" && <p className="bad">The installer didn't finish. Check the terminal above, then try again.</p>}
       <div className="row">
         <button onClick={onBack}>Back</button>
@@ -144,7 +145,7 @@ function SignIn({ agent, info, detect, onNext }: { agent: AgentId; info?: AgentI
   return (
     <section className="step">
       <h2>Sign in to {AGENT_NAMES[agent]}</h2>
-      {already ? <p className="ok">✓ Already signed in</p> : (
+      {already ? <p className="ok"><Icon name="check" size={14} /> Already signed in</p> : (
         <>
           <p>{AGENT_NAMES[agent]} signs you in itself, in the terminal below. This app never sees your login.</p>
           <ol className="checklist">{SIGN_IN_STEPS[agent].map((s, i) => <li key={i}><Md text={s} /></li>)}</ol>
@@ -177,14 +178,14 @@ function ConnectLive({ onNext }: { onNext: () => void }) {
       <h2>Connect Ableton Live</h2>
       <p>{apps === null ? "Looking for Ableton Live…" : newest ? `Found ${newest.name} ${newest.version}.` : (navigator.platform.startsWith("Win") ? "Ableton Live wasn't found in Program Files or ProgramData." : "Ableton Live wasn't found in Applications.")}</p>
       <button className="primary" disabled={busy} onClick={() => void doInstall()}>Install Audial control surface</button>
-      {install && (install.ok ? <p className="ok">✓ Control surface installed</p> : <p className="bad">Couldn't install it: {install.output}</p>)}
+      {install && (install.ok ? <p className="ok"><Icon name="check" size={14} /> Control surface installed</p> : <p className="bad">Couldn't install it: {install.output}</p>)}
       <ol className="checklist">
         <li>If Live is open, save your set and quit Live, then open it again.</li>
         <li>In Live, open <b>Settings</b> ({KEYS.liveSettings}) → <b>Link, Tempo &amp; MIDI</b>.</li>
         <li>Under <b>Control Surface</b>, pick an empty row and choose <b>Audial</b>. Close Settings.</li>
       </ol>
       <p className={live.connected ? "ok" : "muted"} data-testid="live-indicator">
-        {live.connected ? `● Connected to Live ${live.liveVersion ?? ""}`.trim() : "○ Waiting for Live…"}
+        <span className={`status-dot${live.connected ? " ok" : " off"}`} aria-hidden /> {live.connected ? `Connected to Live ${live.liveVersion ?? ""}`.trim() : "Waiting for Live…"}
       </p>
       <label className="check">
         <input type="checkbox" checked={openWithLive} onChange={(e) => { setOpenWithLive(e.target.checked); void window.audial.setOpenWithLive(e.target.checked); }} />

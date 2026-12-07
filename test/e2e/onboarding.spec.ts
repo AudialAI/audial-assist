@@ -19,6 +19,7 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     const w = await app.firstWindow();
     await expect(w.getByRole("heading", { name: "Audial Assist" })).toBeVisible();
     await expect(w.getByText("The AI assistant for your DAW (Ableton Live today)")).toBeVisible();
+    expect(await w.evaluate(() => /\p{Extended_Pictographic}/u.test(document.body.innerText))).toBe(false); // icons are drawn, not emoji
     await w.getByRole("button", { name: "Get started" }).click();
     await expect(w.getByRole("heading", { name: "Choose your AI" })).toBeVisible();
     // Before the AI is chosen: the user brings it, and its provider (not Audial) bills it.
@@ -66,7 +67,7 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     api.pendingPolls = 4; // ~4 s in the browser: the app shows the code the approval page asks you to check
     await w.getByRole("button", { name: "Sign in to Audial" }).click();
     await expect(w.getByTestId("audial-code")).toContainText("ABCD-EFGH");
-    await expect(w.getByText("Signed in as maya@example.com · Audial plan active ✓")).toBeVisible();
+    await expect(w.getByText("Signed in as maya@example.com · Audial plan active")).toBeVisible();
     await expect(w.getByTestId("audial-code")).toHaveCount(0);
     expect(fs.readFileSync(path.join(home, "opened-urls.txt"), "utf8")).toContain("/device?code=ABCD-EFGH");
     await w.getByRole("button", { name: "Continue" }).click();

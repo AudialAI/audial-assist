@@ -9,6 +9,7 @@ import { ChoiceButton } from "../session/ChoiceButton";
 import type { ChatModel, ChatState } from "../../shared/chat";
 import type { AudialStatus, Speed } from "../../shared/types";
 import { FILE_ICON, fileName } from "./Message";
+import { Icon } from "../icons/Icon";
 
 const MAX_HEIGHT = 220;
 
@@ -72,7 +73,7 @@ function ModelMenu({ model, agentName, disabled }: { model: string | null; agent
         title="The model the assistant uses, and how long it thinks" disabled={disabled} onClick={toggle}>
         {name && <span className="model-name">{name}</span>}
         {speedLabel && <span className="model-speed">{name ? "· " : ""}{speedLabel}</span>}
-        <span aria-hidden>▾</span>
+        <Icon name="chevronDown" size={14} />
       </button>
       {open && (
         <div className="model-pop">
@@ -214,7 +215,7 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
                     if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); if (!e.repeat) removeChip(f.path, "chip"); }
                     else if (e.key === "Escape") { e.preventDefault(); inputRef.current?.focus(); }
                   }}>
-                  <span aria-hidden>{FILE_ICON[f.kind]}</span> <span className="file-name">{fileName(f.path)}</span>
+                  <Icon name={FILE_ICON[f.kind]} size={14} /> <span className="file-name">{fileName(f.path)}</span>
                   <button className="chip-x" aria-label={`Remove ${fileName(f.path)}`} title="Remove" tabIndex={-1}
                     onClick={() => removeChip(f.path, "box")}>×</button>
                 </span>
@@ -231,7 +232,7 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
                   return (
                     <button key={a.id} className="action" title={lock ? "Needs an Audial sign-in" : a.prompt}
                       onClick={() => { if (lock) signIn(); else { setDraft(a.prompt); setFiles([]); } }}>
-                      {lock ? "🔒 " : ""}{a.label}
+                      {lock && <Icon name="lock" size={13} />}{a.label}
                     </button>
                   );
                 })}

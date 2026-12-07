@@ -4,9 +4,11 @@ import { useEffect, useState } from "react";
 import { actionsFor, type Attached } from "../../shared/attach";
 import { ChoiceButton } from "./ChoiceButton";
 import type { AudialStatus } from "../../shared/types";
+import { Icon } from "../icons/Icon";
+import type { IconName } from "../icons/paths";
 
 const name = (p: string) => p.split(/[\\/]/).pop() || p;
-const ICON: Record<Attached["kind"], string> = { audio: "♪", midi: "🎹", image: "🖼", folder: "📁", other: "📄" };
+const ICON: Record<Attached["kind"], IconName> = { audio: "music", midi: "piano", image: "image", folder: "folder", other: "fileText" };
 
 /** Files dragged over the window: shows the drop overlay while dragging, and hands the dropped paths on. */
 export function useFileDrop(onFiles: (paths: string[]) => void): boolean {
@@ -74,7 +76,7 @@ export function Attachments({ files, setFiles, audial, paste, signIn }: {
       <div className="chips">
         {files.map((f) => (
           <span className="chip small" key={f.path} title={f.path}>
-            <span aria-hidden>{ICON[f.kind]}</span> {name(f.path)}
+            <Icon name={ICON[f.kind]} size={14} /> {name(f.path)}
             <button className="link" aria-label={`Remove ${name(f.path)}`} onClick={() => setFiles(files.filter((x) => x.path !== f.path))}>×</button>
           </span>
         ))}
@@ -89,7 +91,7 @@ export function Attachments({ files, setFiles, audial, paste, signIn }: {
           return (
             <button key={a.id} className={a.id === "add" ? "primary" : undefined} title={lock ? "Needs an Audial sign-in" : a.prompt}
               onClick={() => { if (lock) signIn(); else { paste(a.prompt); setFiles([]); } }}>
-              {lock ? "🔒 " : ""}{a.label}
+              {lock && <Icon name="lock" size={13} />}{a.label}
             </button>
           );
         })}

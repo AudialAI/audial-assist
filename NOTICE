@@ -9,3 +9,7 @@ trademarks of Ableton AG; this project is not affiliated with or endorsed by Abl
 
 The bundled audial-live wheel (resources/python/) is Apache-2.0 software by Audial;
 its own LICENSE and NOTICE are inside the wheel.
+
+The app's typeface, Audial Sans (resources/fonts/audial-sans/), is a modified version of
+Comfortaa, Copyright The Comfortaa Project Authors. It is licensed under the SIL Open
+Font License, Version 1.1; the license text is in resources/fonts/audial-sans/OFL.txt.

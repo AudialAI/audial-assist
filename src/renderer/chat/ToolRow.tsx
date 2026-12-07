@@ -2,10 +2,12 @@
 import { memo, useState } from "react";
 import type { ChatPart, ToolStatus } from "../../shared/chat";
 import { plain } from "./plain";
+import { Icon } from "../icons/Icon";
+import type { IconName } from "../icons/paths";
 
 type Tool = Extract<ChatPart, { kind: "tool" }>;
 
-const GLYPH: Record<ToolStatus, string> = { running: "", done: "✓", error: "✕", denied: "⊘", stopped: "◼" };
+const GLYPH: Record<ToolStatus, IconName | null> = { running: null, done: "check", error: "x", denied: "minusCircle", stopped: "square" };
 const SAYS: Record<ToolStatus, string> = { running: "Running", done: "Done", error: "Failed", denied: "Denied", stopped: "Stopped" };
 
 export const ToolRow = memo(function ToolRow({ part }: { part: Tool }) {
@@ -17,11 +19,11 @@ export const ToolRow = memo(function ToolRow({ part }: { part: Tool }) {
       <button className="tool-head" aria-expanded={open} onClick={() => setOpen(!open)}
         title={open ? "Hide details" : "Show details"}>
         <span className={`tool-glyph ${part.status}`} role="img" aria-label={SAYS[part.status]}>
-          {part.status === "running" ? <span className="spinner" /> : GLYPH[part.status]}
+          {GLYPH[part.status] ? <Icon name={GLYPH[part.status]!} size={14} /> : <span className="spinner" />}
         </span>
         <span className="tool-title">{part.title}</span>
         {detail && !open && <span className="tool-detail">{detail}</span>}
-        <span className="tool-chevron" aria-hidden>›</span>
+        <span className="tool-chevron" aria-hidden><Icon name="chevronRight" size={14} /></span>
       </button>
       {open && (
         <div className="tool-body">

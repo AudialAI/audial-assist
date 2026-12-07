@@ -88,7 +88,7 @@ test("the window uses audialmusic.ai's colour tokens and type", async () => {
   expect(look.canvas).toBe("#FFFFFF");
   expect(look.brand).toBe("#1B7A43"); // green text on a light ground is always the deep green
   expect(look.solid).toBe("#1E1E1E");
-  expect(look.font.split(",")[0].replace(/"/g, "")).toBe("Inter"); // until the screens take the site's own font
+  expect(look.font.split(",")[0].replace(/"/g, "")).toBe("Audial Sans");
   expect(look.font).toContain("system-ui");
   const win = await app.evaluate(({ BrowserWindow, nativeTheme }) => ({ bg: BrowserWindow.getAllWindows()[0].getBackgroundColor(), dark: nativeTheme.shouldUseDarkColors }));
   expect(win.bg).toBe(win.dark ? "#1D1D1D" : "#FFFFFF");
@@ -114,4 +114,25 @@ test("Help says plainly that the user brings the AI, who bills it, and links eac
     await expect.poll(opened).toContain(url + "\n");
   }
   expect(await w.url()).toMatch(/index\.html$/);
+});
+
+test("Audial Sans loads from the app itself, and the chrome and logo draw no emoji or gradients", async () => {
+  expect(await w.evaluate(async () => (await document.fonts.load('16px "Audial Sans"')).length)).toBeGreaterThan(0);
+  expect(await w.evaluate(async () => (await document.fonts.load('700 16px "Audial Sans"')).length)).toBeGreaterThan(0);
+  expect(await w.evaluate(() => document.fonts.check('16px "Audial Sans"'))).toBe(true);
+  const pictographs = () => w.evaluate(() => {
+    const out: string[] = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/\p{Extended_Pictographic}/u.test(n.textContent ?? "")) out.push(n.textContent!);
+    return out;
+  });
+  expect(await pictographs()).toEqual([]); // the session screen
+  const logo = await w.evaluate(() => ({ n: document.querySelectorAll(".logo").length, grad: document.querySelectorAll(".logo linearGradient, .logo radialGradient").length, fill: getComputedStyle(document.querySelector(".logo rect")!).fill }));
+  expect(logo.n).toBeGreaterThan(0);
+  expect(logo.grad).toBe(0);
+  expect(logo.fill).not.toContain("url(");
+  await strip().getByRole("button", { name: "Help" }).click();
+  await expect(w.getByRole("dialog", { name: "Help" })).toBeVisible();
+  expect(await pictographs()).toEqual([]); // a dialog
+  await w.keyboard.press("Escape");
 });

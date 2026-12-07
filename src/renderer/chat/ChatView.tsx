@@ -14,6 +14,7 @@ import { FILE_ICON, fileName, Message } from "./Message";
 import { ScrollSettle } from "./Steps";
 import { useChat } from "./useChat";
 import { modKey } from "../keys";
+import { Icon } from "../icons/Icon";
 
 const STICK_PX = 80;
 
@@ -25,7 +26,7 @@ function QueuedBubble({ text, files, note, onCancel }: { text: string; files: At
         {files.length > 0 && (
           <div className="msg-files">
             {files.map((f) => (
-              <span className="file-chip" key={f.path} title={f.path}><span aria-hidden>{FILE_ICON[f.kind]}</span> <span className="file-name">{fileName(f.path)}</span></span>
+              <span className="file-chip" key={f.path} title={f.path}><Icon name={FILE_ICON[f.kind]} size={14} /> <span className="file-name">{fileName(f.path)}</span></span>
             ))}
           </div>
         )}

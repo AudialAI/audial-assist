@@ -3,6 +3,7 @@ import { APP_NAME, siteLink } from "../../shared/brand";
 import type { LiveState } from "../../shared/types";
 import { Logo } from "../chat/Logo";
 import { KEYS } from "../keys";
+import { Icon } from "../icons/Icon";
 
 const num = (x: number) => String(Number(x.toFixed(2)));
 
@@ -48,7 +49,7 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
         <div className="strip-row">
           <Brand />
           <div className="strip-info">
-            <span>● Live isn't connected</span>
+            <span><span className="status-dot bad" aria-hidden /> Live isn't connected</span>
             <button onClick={() => setFix(!fix)}>Fix</button>
           </div>
           <button onClick={onSwitch}>Switch AI</button>
@@ -77,7 +78,7 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
         <div className="strip-info">
           <Name className="set" testId="strip-set" text={setName} bold />
           {typeof live.tempo === "number" && <span className="fixed">{num(live.tempo)} BPM</span>}
-          <span className="fixed">{live.playing ? "▶ playing" : "■ stopped"}</span>
+          <span className="fixed"><Icon name={live.playing ? "play" : "square"} size={12} /> {live.playing ? "playing" : "stopped"}</span>
           {t && <Name testId="strip-track" text={`track: ${t.name}`} />}
           {c && <Name testId="strip-clip" text={`clip: ${c.name || "(unnamed)"}`} />}
         </div>

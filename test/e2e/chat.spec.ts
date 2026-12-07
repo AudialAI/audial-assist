@@ -223,7 +223,7 @@ test("a question becomes Allow / Deny buttons", async () => {
   await expect(box()).toBeFocused(); // back to the message box after answering
   await expect(first.getByRole("button")).toHaveCount(0);
   const tool = w.getByTestId("tool").first();
-  await expect(tool).toContainText("✓");
+  await expect(tool.locator(".tool-glyph.done .icon-check")).toBeVisible();
   await expect(tool).toContainText("Run a command");
   await expect(reply("Ran it.")).toHaveCount(1);
   // A click on the tool line shows what it printed.
@@ -334,7 +334,7 @@ test("Stop ends a reply and the chat carries on", async () => {
   await expect(reply("Working")).toHaveCount(1);
   await composer().getByRole("button", { name: "Stop" }).click();
   await expect(w.getByTestId("msg-assistant").last()).toContainText("Stopped");
-  await expect(w.getByTestId("tool").first()).toContainText("◼");
+  await expect(w.getByTestId("tool").first().locator(".tool-glyph.stopped .icon-square")).toBeVisible();
   await say("hello");
   await expect(reply("Hi from fake claude")).toHaveCount(1);
 });
@@ -432,7 +432,7 @@ test("Align MIDI to audio is free, and its picker puts the request in the messag
   await expect(box()).toBeEnabled();
   const btn = panel().getByRole("button", { name: "Align MIDI to audio" });
   await expect(btn).toBeVisible();
-  await expect(btn).not.toContainText("🔒"); // signed out, and still free
+  await expect(btn.locator(".icon-lock")).toHaveCount(0); // signed out, and still free
   await btn.click();
   await expect(picker()).toContainText("“Bass Manual”");
   const audio = picker().getByRole("combobox", { name: "Audio track" });
