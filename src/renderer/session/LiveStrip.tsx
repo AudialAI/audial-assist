@@ -77,8 +77,8 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
         <Brand />
         <div className="strip-info">
           <Name className="set" testId="strip-set" text={setName} bold />
-          {typeof live.tempo === "number" && <span className="fixed">{num(live.tempo)} BPM</span>}
-          <span className="fixed"><Icon name={live.playing ? "play" : "square"} size={12} /> {live.playing ? "playing" : "stopped"}</span>
+          {typeof live.tempo === "number" && <span>{num(live.tempo)} BPM</span>}
+          <span><Icon name={live.playing ? "play" : "square"} size={12} /> {live.playing ? "playing" : "stopped"}</span>
           {t && <Name testId="strip-track" text={`track: ${t.name}`} />}
           {c && <Name testId="strip-clip" text={`clip: ${c.name || "(unnamed)"}`} />}
         </div>

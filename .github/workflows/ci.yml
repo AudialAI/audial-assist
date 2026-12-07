@@ -130,6 +130,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
           "$RUNNER_TEMP/gitleaks" git --no-banner --redact -c .gitleaks.toml .
           "$RUNNER_TEMP/gitleaks" dir --no-banner --redact -c .gitleaks.toml --max-archive-depth 2 .
+      - name: the look stays inside the design rules
+        run: |
+          node scripts/check-design.mjs --self-test
+          node scripts/check-design.mjs
       - name: words that must not be published (the list is a secret)
         env:
           PUBLIC_DENYLIST: ${{ secrets.PUBLIC_DENYLIST }}

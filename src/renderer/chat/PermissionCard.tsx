@@ -25,7 +25,7 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
     );
   }
   return (
-    <div className="perm pending" data-testid="permission" role="group" aria-label={`The assistant asks: ${what}`}>
+    <div className="perm" data-testid="permission" role="group" aria-label={`The assistant asks: ${what}`}>
       <div className="perm-head">
         <span className="perm-icon" aria-hidden>?</span>
         <div className="perm-text">
@@ -38,7 +38,7 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
         <button className="btn-run" disabled={sent} onClick={() => answer("once")}>Allow once</button>
         {part.canAlways && <button className="btn-quiet" disabled={sent} onClick={() => answer("always")}
           title="Don't ask again for this until the assistant restarts">Always allow</button>}
-        <button className="btn-quiet deny" disabled={sent} onClick={() => answer("deny")}>Deny</button>
+        <button className="btn-quiet" disabled={sent} onClick={() => answer("deny")}>Deny</button>
       </div>
     </div>
   );

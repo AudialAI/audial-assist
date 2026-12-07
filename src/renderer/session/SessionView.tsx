@@ -119,7 +119,7 @@ export function SessionView({ settings }: { settings: Settings }) {
               </div>
               <AudialCode />
             </section>
-            <section className="grow">
+            <section>
               <h4>What changed</h4>
               <Cards turns={turns} undoableId={undoable} live={live} />
             </section>

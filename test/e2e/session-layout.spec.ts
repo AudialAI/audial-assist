@@ -93,3 +93,21 @@ test("terminal stays dark in light mode", async () => {
   expect(bg.screen).toBe("rgb(20, 20, 20)");
   expect(bg.pane).toBe("rgb(20, 20, 20)");
 });
+
+test("terminal pane fits its container (no overflow, no page scroll)", async () => {
+  live.setState({ tempo: 124, name: "Sunrise" });
+  await start("terminal");
+  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(860, 728));
+  await expect.poll(() => w.evaluate(() => window.innerWidth)).toBe(860);
+  await expect(w.getByTestId("terminal")).toContainText("fake claude ready");
+  await w.evaluate(() => new Promise((r) => setTimeout(r, 600))); // the terminal refits
+  const m = await w.evaluate(() => {
+    const pane = document.querySelector('[data-testid="terminal"]') as HTMLElement;
+    const inner = pane.querySelector(".xterm") as HTMLElement;
+    const p = pane.getBoundingClientRect(), i = inner.getBoundingClientRect();
+    return { paneBottom: p.bottom, innerBottom: i.bottom, paneScroll: pane.scrollHeight - pane.clientHeight, pageScroll: document.documentElement.scrollHeight - window.innerHeight };
+  });
+  expect(m.innerBottom).toBeLessThanOrEqual(m.paneBottom - 6 + 1); // inside the pane's 6 px padding
+  expect(m.paneScroll).toBeLessThanOrEqual(0);
+  expect(m.pageScroll).toBeLessThanOrEqual(0);
+});

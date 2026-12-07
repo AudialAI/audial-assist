@@ -13,6 +13,11 @@ export function normaliseSettings(raw: unknown): Settings {
   return s;
 }
 
+/** The saved settings with a patch from the window applied: the result is normalised, so a bad value never persists. */
+export function mergeSettings(current: Settings, patch: unknown): Settings {
+  return normaliseSettings({ ...current, ...(patch && typeof patch === "object" ? patch : {}) });
+}
+
 export function loadSettings(): Settings {
   try {
     return normaliseSettings(JSON.parse(fs.readFileSync(paths().settingsFile, "utf8")));
