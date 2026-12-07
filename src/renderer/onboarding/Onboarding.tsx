@@ -61,7 +61,7 @@ export function Onboarding({ onDone, askUsage = false, onUsage }: { onDone: () =
           <p className="tagline">{TAGLINE}</p>
           <p>Use your own AI (Claude, ChatGPT or another) to build in your Ableton Live set, with Audial's
             tools for stems, synth presets and more built in.</p>
-          <button className="primary" onClick={() => setStep(askUsage ? "usage" : "choose")}>Get started</button>
+          <button className="btn-run" onClick={() => setStep(askUsage ? "usage" : "choose")}>Get started</button>
         </section>
       )}
       {step === "usage" && <UsageChoiceStep onChosen={(v) => { onUsage?.(v); setStep("choose"); }} />}
@@ -117,14 +117,14 @@ function Install({ agent, detect, onNext, onBack }: { agent: AgentId; detect: ()
     <section className="step">
       <h2>{AGENT_NAMES[agent]} isn't installed yet</h2>
       <p>{card.pitch}</p>
-      {state === "idle" && !link && <button className="primary" onClick={() => void start()}>Install</button>}
+      {state === "idle" && !link && <button className="btn-run" onClick={() => void start()}>Install</button>}
       {link && <p>Install it from <a href="#" onClick={(e) => { e.preventDefault(); void window.audial.openExternal(link); }}>its download page</a>, then come back.</p>}
       {state !== "idle" && <TerminalPane />}
       {state === "done" && <p className="ok"><Icon name="check" size={14} /> {AGENT_NAMES[agent]} {version} installed</p>}
       {state === "failed" && <p className="bad">The installer didn't finish. Check the terminal above, then try again.</p>}
       <div className="row">
-        <button onClick={onBack}>Back</button>
-        <button className="primary" disabled={state !== "done"} onClick={onNext}>Continue</button>
+        <button className="btn-quiet" onClick={onBack}>Back</button>
+        <button className="btn-run" disabled={state !== "done"} onClick={onNext}>Continue</button>
       </div>
     </section>
   );
@@ -149,12 +149,12 @@ function SignIn({ agent, info, detect, onNext }: { agent: AgentId; info?: AgentI
         <>
           <p>{AGENT_NAMES[agent]} signs you in itself, in the terminal below. This app never sees your login.</p>
           <ol className="checklist">{SIGN_IN_STEPS[agent].map((s, i) => <li key={i}><Md text={s} /></li>)}</ol>
-          {!running && <button className="primary" onClick={() => void start()}>Sign in</button>}
+          {!running && <button className="btn-run" onClick={() => void start()}>Sign in</button>}
           {running && <TerminalPane />}
         </>
       )}
       {notYet && <p className="warn">Not signed in yet. Finish the steps above, or click Continue to go on anyway.</p>}
-      <div className="row"><button className={already || running ? "primary" : ""} onClick={() => void cont()}>Continue</button></div>
+      <div className="row"><button className={already || running ? "btn-run" : "btn-quiet"} onClick={() => void cont()}>Continue</button></div>
     </section>
   );
 }
@@ -177,7 +177,7 @@ function ConnectLive({ onNext }: { onNext: () => void }) {
     <section className="step">
       <h2>Connect Ableton Live</h2>
       <p>{apps === null ? "Looking for Ableton Live…" : newest ? `Found ${newest.name} ${newest.version}.` : (navigator.platform.startsWith("Win") ? "Ableton Live wasn't found in Program Files or ProgramData." : "Ableton Live wasn't found in Applications.")}</p>
-      <button className="primary" disabled={busy} onClick={() => void doInstall()}>Install Audial control surface</button>
+      <button className="btn-run" disabled={busy} onClick={() => void doInstall()}>Install Audial control surface</button>
       {install && (install.ok ? <p className="ok"><Icon name="check" size={14} /> Control surface installed</p> : <p className="bad">Couldn't install it: {install.output}</p>)}
       <ol className="checklist">
         <li>If Live is open, save your set and quit Live, then open it again.</li>
@@ -191,7 +191,7 @@ function ConnectLive({ onNext }: { onNext: () => void }) {
         <input type="checkbox" checked={openWithLive} onChange={(e) => { setOpenWithLive(e.target.checked); void window.audial.setOpenWithLive(e.target.checked); }} />
         Open {APP_NAME} when Live starts
       </label>
-      <div className="row"><button className={live.connected ? "primary" : ""} onClick={onNext}>Continue</button></div>
+      <div className="row"><button className={live.connected ? "btn-run" : "btn-quiet"} onClick={onNext}>Continue</button></div>
     </section>
   );
 }
@@ -210,16 +210,16 @@ function AudialStep({ onNext }: { onNext: () => void }) {
       <h2>Add Audial: stems, Resynth presets, transcription and more</h2>
       <p>Everything else in this app is free. Audial's tools need an Audial plan.</p>
       {st?.signedIn ? <p className={st.subscribed === false ? "warn" : "ok"}>{audialLine(st)}</p> : (
-        <button className="primary" disabled={busy} onClick={() => void signIn()}>{busy ? "Waiting for your browser…" : "Sign in to Audial"}</button>
+        <button className="btn-run" disabled={busy} onClick={() => void signIn()}>{busy ? "Waiting for your browser…" : "Sign in to Audial"}</button>
       )}
       <AudialCode />
       {st && !st.signedIn && st.error && st.error !== "cancelled" && <p className="bad">{st.error === "signed-out" ? "That sign-in no longer works. Sign in again." : st.error}</p>}
       {st?.signedIn && st.subscribed === false && (
-        <button onClick={() => void window.audial.openExternal(siteLink("/pricing", "first-run"))}>See plans</button>
+        <button className="btn-quiet" onClick={() => void window.audial.openExternal(siteLink("/pricing", "first-run"))}>See plans</button>
       )}
       <p className="muted small">{warm === "working" ? "Preparing Audial tools…" : warm === "ready" ? "Audial tools ready." : `Couldn't prepare the tools yet (${warm}). They'll be fetched when the assistant starts.`}</p>
       <div className="row">
-        {st?.signedIn ? <button className="primary" onClick={onNext}>Continue</button> : <button onClick={onNext}>Skip for now</button>}
+        {st?.signedIn ? <button className="btn-run" onClick={onNext}>Continue</button> : <button className="btn-quiet" onClick={onNext}>Skip for now</button>}
       </div>
     </section>
   );
@@ -238,7 +238,7 @@ function FreedomStep({ onDone }: { onDone: () => void }) {
         </label>
       ))}
       <p className="muted small">This covers changes in Live and Audial's tools. Shell commands and file edits keep the assistant's own questions.</p>
-      <div className="row"><button className="primary" onClick={() => void go()}>Start making music</button></div>
+      <div className="row"><button className="btn-run" onClick={() => void go()}>Start making music</button></div>
     </section>
   );
 }

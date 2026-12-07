@@ -43,8 +43,8 @@ function StartupError({ e }: { e: { message: string; log: string } }) {
         <p className="bad">{e.message}</p>
         <p className="muted small">The details are in {e.log}. Reinstalling the app usually fixes a damaged install.</p>
         <div className="row" style={{ justifyContent: "flex-start" }}>
-          <button className="primary" onClick={() => void window.audial.relaunch()}>Try again</button>
-          <button onClick={() => void window.audial.quit()}>Quit</button>
+          <button className="btn-run" onClick={() => void window.audial.relaunch()}>Try again</button>
+          <button className="btn-quiet" onClick={() => void window.audial.quit()}>Quit</button>
         </div>
       </div>
     </div>
@@ -74,8 +74,8 @@ function Gate({ gate, settle }: { gate: NonNullable<StartupGate>; settle: (g: St
           <p>Quit it from that icon (<b>Quit {LEGACY.name}</b>). {APP_NAME} then carries on by itself, and brings over
             your settings and chats.</p>
           <div className="row" style={{ justifyContent: "flex-start" }}>
-            <button className="primary" disabled={busy} onClick={() => void go(false)}>Try again</button>
-            <button onClick={() => void window.audial.quit()}>Quit</button>
+            <button className="btn-run" disabled={busy} onClick={() => void go(false)}>Try again</button>
+            <button className="btn-quiet" onClick={() => void window.audial.quit()}>Quit</button>
           </div>
         </section>
       </div>
@@ -89,8 +89,8 @@ function Gate({ gate, settle }: { gate: NonNullable<StartupGate>; settle: (g: St
         <p>Nothing was lost: {LEGACY.name}'s own folders are untouched. Try again, or continue for now: {APP_NAME} tries
           again the next time it starts, and never replaces what it already has.</p>
         <div className="row" style={{ justifyContent: "flex-start" }}>
-          <button className="primary" disabled={busy} onClick={() => void go(false)}>Try again</button>
-          <button disabled={busy} onClick={() => void go(true)}>Continue for now</button>
+          <button className="btn-run" disabled={busy} onClick={() => void go(false)}>Try again</button>
+          <button className="btn-quiet" disabled={busy} onClick={() => void go(true)}>Continue for now</button>
         </div>
       </section>
     </div>

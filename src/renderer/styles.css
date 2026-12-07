@@ -55,6 +55,32 @@ a { color: var(--accent); }
 .bad { color: var(--bad); }
 .row { display: flex; gap: 8px; margin-top: 16px; justify-content: flex-end; }
 button.link { background: none; border: none; color: var(--accent); padding: 0 4px; }
+button.link:focus-visible { outline: 2px solid var(--c-brand-green-deep); outline-offset: 2px; }
+
+/* Buttons, as on audialmusic.ai: run (the main action), solid, quiet, square (one icon) and danger. Disabled is 0.4;
+   the focus ring is 2 px brand-green-deep, 2 px off. These class rules outrank the plain `button` rules above. */
+.btn-run, .btn-solid, .btn-quiet, .btn-danger, .btn-square {
+  font: inherit; border: 0; border-radius: 0; padding: 0; cursor: pointer; user-select: none; transition: background-color .15s, color .15s;
+}
+.btn-run:disabled, .btn-solid:disabled, .btn-quiet:disabled, .btn-danger:disabled, .btn-square:disabled { opacity: .4; cursor: not-allowed; }
+.btn-run:focus-visible, .btn-solid:focus-visible, .btn-quiet:focus-visible, .btn-danger:focus-visible, .btn-square:focus-visible {
+  outline: 2px solid var(--c-brand-green-deep); outline-offset: 2px;
+}
+.btn-run { display: inline-flex; align-items: center; gap: 8px; height: 40px; padding: 0 16px; background: var(--c-solid); color: var(--c-solid-on); font-weight: 500; }
+.btn-run:hover:not(:disabled) { background: var(--c-solid-hover); }
+/* The arrow is decoration: its alt text is empty (the plain declaration is the fallback for engines without alt text).
+   A Run button that already has an icon gets no arrow. */
+.btn-run::after { content: "→"; content: "→" / ""; }
+.btn-run:has(svg)::after { content: none; }
+.btn-solid { background: var(--c-solid); color: var(--c-solid-on); padding: 8px 16px; }
+.btn-solid:hover:not(:disabled) { background: var(--c-solid-hover); }
+.btn-quiet { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 6px; padding: 8px 14px; background: var(--c-field); color: var(--c-fg); }
+.btn-quiet:hover:not(:disabled) { background: var(--c-line); }
+.btn-danger { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 16px; background: var(--c-danger); color: var(--c-solid-on); }
+.btn-danger:hover:not(:disabled) { background: var(--c-solid); }
+.step > .btn-run, .step > .btn-quiet, .step > .btn-solid, .step > .btn-danger { align-self: flex-start; }
+.btn-square { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; background: var(--c-field); color: var(--c-fg); }
+.btn-square:hover:not(:disabled) { background: var(--c-solid); color: var(--c-solid-on); }
 
 .onboarding { height: 100%; overflow: auto; display: flex; justify-content: center; }
 .step { width: min(620px, 100%); padding: 32px 24px; display: flex; flex-direction: column; gap: 10px; }
@@ -65,15 +91,18 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 4
 .step .terminal { height: 300px; }
 .agent-cards { display: grid; gap: 12px; }
 .agent-option { display: grid; gap: 5px; }
-.agent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px; text-align: left; }
+.agent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px; text-align: left; border-radius: 0; background: var(--c-card); border: 1px solid var(--c-line); }
+.agent-card:hover:not(:disabled) { background: var(--c-field); border-color: var(--c-line); }
+.agent-card:focus-visible { outline: 2px solid var(--c-brand-green-deep); outline-offset: 2px; }
 /* "You bring the AI": on the first run's AI choice and in Help. */
-.byo { border: 1px solid var(--line); background: var(--panel); border-radius: var(--radius); padding: 10px 14px; display: grid; gap: 6px; }
+.byo { border: 1px solid var(--c-line); background: var(--c-card); border-radius: 0; padding: 10px 14px; display: grid; gap: 6px; }
 .byo p { margin: 0; }
 .byo-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 .vendor-links { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; }
 .agent-option > .vendor-links { padding-left: 15px; }
 .checklist { margin: 4px 0; padding-left: 20px; display: grid; gap: 4px; }
 label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+label.check input, label.radio input { accent-color: var(--c-solid); }
 
 .session { height: 100%; display: flex; flex-direction: column; }
 /* The top strip: one line (the logo, what Live has open, the buttons); a note or the fix list goes under it. */
@@ -121,13 +150,15 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .card-head { display: flex; align-items: center; gap: 6px; }
 .card-head b { flex: 1; font-weight: 600; }
 .card .summary { overflow-wrap: anywhere; margin-top: 2px; }
-.notice { background: var(--panel-2); border: 1px solid var(--warn); border-radius: 8px; padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.notice { background: var(--c-warning-bg); color: var(--c-warning); border: 0; border-radius: 0; padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .notice span { flex-basis: 100%; }
 .exports { display: grid; gap: 8px; }
 .export audio { width: 100%; height: 28px; }
-.dialog { position: fixed; top: 56px; right: 16px; width: 300px; max-height: calc(100vh - 72px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; display: grid; gap: 8px; box-shadow: 0 10px 30px #0008; z-index: 10; }
+.dialog { position: fixed; top: 56px; right: 16px; width: 300px; max-height: calc(100vh - 72px); overflow-y: auto; background: var(--c-surface); border: 1px solid var(--c-line); border-radius: 0; padding: 14px; display: grid; gap: 8px; z-index: 10; }
 .dialog h3, .dialog h4 { margin: 4px 0; }
-.update-banner { position: fixed; bottom: 16px; right: 16px; width: 300px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; box-shadow: 0 10px 30px #0008; z-index: 9; }
+.update-banner { position: fixed; bottom: 16px; right: 16px; width: 300px; background: var(--c-success-bg); color: var(--c-success); border: 0; border-radius: 0; padding: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; z-index: 9; }
+.update-banner.waiting { background: var(--c-warning-bg); color: var(--c-warning); }
+.update-banner button.link { color: inherit; text-decoration: underline; }
 .update-banner span { flex-basis: 100%; }
 .dialog p { margin: 0; }
 .playing { display: grid; gap: 4px; margin-top: 4px; }
@@ -144,7 +175,7 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .drop-overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: color-mix(in srgb, var(--bg) 80%, transparent); border: 2px dashed var(--accent); pointer-events: none; }
 .drop-overlay > div { display: grid; gap: 4px; text-align: center; font-size: 15px; }
 /* A browser sign-in to Audial waiting: the code to check against the approval page. */
-.audial-code { border: 1px solid var(--accent); border-radius: 8px; padding: 8px 12px; margin-top: 10px; }
+.audial-code { border: 1px solid var(--c-line); background: var(--c-card); border-radius: 0; padding: 8px 12px; margin-top: 10px; }
 .audial-code p { margin: 2px 0; }
 .audial-code .code { font-family: ui-monospace, Menlo, monospace; font-size: 1.5em; font-weight: 700; letter-spacing: 0.12em; }
 
@@ -227,7 +258,7 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .tool-glyph.error { color: var(--bad); }
 .tool-glyph.denied { color: var(--warn); }
 .tool-glyph.stopped { color: var(--muted); }
-.spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #ffffff22; border-top-color: var(--accent); animation: spin .8s linear infinite; }
+.spinner { width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--c-line); border-top-color: var(--accent); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .tool-title { flex: none; font-weight: 500; }
 .tool-detail { flex: 1; min-width: 0; font: 12px/1.4 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -330,4 +361,4 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .shared-events { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
 .shared-events > li { border-top: 1px solid var(--line); padding-top: 6px; }
 .shared-events ul { margin: 4px 0 0; padding-left: 14px; display: grid; gap: 2px; overflow-wrap: anywhere; }
-.shared-events pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 11px; background: var(--code-bg); padding: 4px 6px; border-radius: 6px; }
+.shared-events pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 11px; background: var(--c-card); padding: 4px 6px; border-radius: 0; }

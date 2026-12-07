@@ -20,8 +20,8 @@ export function NewChat({ agent, onClose }: { agent: AgentId | null; onClose: ()
         What it changed in Live stays.
       </p>
       <div className="row">
-        <button onClick={onClose}>Cancel</button>
-        <button className="primary" autoFocus onClick={() => { onClose(); void window.audial.newChat(); }}>Start a new chat</button>
+        <button className="btn-quiet" onClick={onClose}>Cancel</button>
+        <button className="btn-run" autoFocus onClick={() => { onClose(); void window.audial.newChat(); }}>Start a new chat</button>
       </div>
     </div>
   );
@@ -37,7 +37,7 @@ export function SwitchAgent({ current, onClose }: { current: AgentId | null; onC
       {(["claude", "codex", "opencode"] as AgentId[]).map((id) => {
         const a = agents?.find((x) => x.id === id);
         return (
-          <button key={id} disabled={!a?.path || id === current}
+          <button key={id} className="btn-quiet" disabled={!a?.path || id === current}
             onClick={async () => { await window.audial.switchAgent(id); onClose(); }}>
             {AGENT_NAMES[id]}{id === current ? " (running)" : a ? (a.path ? "" : " (not installed)") : "…"}
           </button>
@@ -96,7 +96,7 @@ function ReportProblem() {
         an email to Audial for you to send. It never holds what you typed, or set, track or file names, and the app
         sends nothing itself.
       </p>
-      <button disabled={busy} onClick={() => void report()}>Report a problem</button>
+      <button className="btn-quiet" disabled={busy} onClick={() => void report()}>Report a problem</button>
       {done && (
         <div role="status" className="small">
           {r ? <>
@@ -139,7 +139,7 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </label>
       ))}
       {(s.freedom !== start?.freedom || s.chatStyle !== start?.chatStyle) && (
-        <button className="primary" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
+        <button className="btn-run" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
       )}
       <h4>Appearance</h4>
       <div role="radiogroup" aria-label="Appearance">
@@ -156,8 +156,8 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <h4>Audial</h4>
       {audial && <p className="small">{audialLine(audial)}</p>}
       {audial?.signedIn
-        ? <button onClick={async () => setAudial(await window.audial.audialSignOut())}>Sign this computer out of Audial</button>
-        : <button onClick={async () => setAudial(await window.audial.audialSignIn())}>Sign in to Audial</button>}
+        ? <button className="btn-quiet" onClick={async () => setAudial(await window.audial.audialSignOut())}>Sign this computer out of Audial</button>
+        : <button className="btn-quiet" onClick={async () => setAudial(await window.audial.audialSignIn())}>Sign in to Audial</button>}
       <AudialCode />
       <UsageSettings />
       <UpdateSettings />
