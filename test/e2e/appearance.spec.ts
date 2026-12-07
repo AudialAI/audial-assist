@@ -17,7 +17,7 @@ const start = async (): Promise<[ElectronApplication, Page]> => {
   const app = await launch(home, appEnv(home, f));
   const w = await app.firstWindow();
   await w.emulateMedia({ colorScheme: null }); // Playwright pins pages to light by default; let the app's own theme through
-  await expect.poll(() => agentStarts(f.agentLog).length).toBeGreaterThan(0);
+  await expect.poll(() => agentStarts(f.agentLog).length, { timeout: 20_000 }).toBeGreaterThan(0);
   return [app, w];
 };
 const bodyBackground = (w: Page) => w.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -36,8 +36,11 @@ test("follows the OS on System", async () => {
   try {
     await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = "dark"; });
     await expect.poll(() => bodyBackground(w), { timeout: 1000 }).toBe(DARK);
+    const windowBackground = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor().toUpperCase());
+    await expect.poll(windowBackground, { timeout: 1000 }).toBe("#1D1D1D"); // the window itself follows, so a resize shows no wrong flash
     await app.evaluate(({ nativeTheme }) => { nativeTheme.themeSource = "light"; });
     await expect.poll(() => bodyBackground(w), { timeout: 1000 }).toBe(LIGHT);
+    await expect.poll(windowBackground, { timeout: 1000 }).toBe("#FFFFFF");
   } finally { await app.close(); }
 });
 

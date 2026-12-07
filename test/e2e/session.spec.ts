@@ -191,7 +191,7 @@ test("an image goes into the message, for the assistant to look at", async () =>
   fs.writeFileSync(img, "png");
   await pickFiles([img]);
   const tray = w.getByTestId("attachments");
-  await expect(tray.getByRole("button")).toHaveText(["×", "Add to my message", "Cancel"]);
+  await expect(tray.getByRole("button")).toHaveText(["", "Add to my message", "Cancel"]); // the first is the chip's drawn x (named "Remove ...")
   await tray.getByRole("button", { name: "Add to my message" }).click();
   await expect.poll(typed).toContain(`"${img}" `);
 });

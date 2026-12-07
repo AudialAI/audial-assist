@@ -141,6 +141,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       {(s.freedom !== start?.freedom || s.chatStyle !== start?.chatStyle) && (
         <button className="btn-run" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
       )}
+      <label className="check">
+        <input type="checkbox" checked={s.openWithLive} onChange={(e) => { const on = e.target.checked; setS({ ...s, openWithLive: on }); void window.audial.setOpenWithLive(on); }} />
+        Open {APP_NAME} when Live starts
+      </label>
       <h4>Appearance</h4>
       <div className="radios" role="radiogroup" aria-label="Appearance">
         {APPEARANCE_CHOICES.map(([a, label]) => (
@@ -149,10 +153,6 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
           </label>
         ))}
       </div>
-      <label className="check">
-        <input type="checkbox" checked={s.openWithLive} onChange={(e) => { const on = e.target.checked; setS({ ...s, openWithLive: on }); void window.audial.setOpenWithLive(on); }} />
-        Open {APP_NAME} when Live starts
-      </label>
       <h4>Audial</h4>
       {audial && <p className="small">{audialLine(audial)}</p>}
       {audial?.signedIn

@@ -94,20 +94,47 @@ test("terminal stays dark in light mode", async () => {
   expect(bg.pane).toBe("rgb(20, 20, 20)");
 });
 
-test("terminal pane fits its container (no overflow, no page scroll)", async () => {
+/** Where the terminal's drawing ends against its pane, and whether anything scrolls. */
+const measure = () => document.querySelector('[data-testid="terminal"]') ? (() => {
+  const pane = document.querySelector('[data-testid="terminal"]') as HTMLElement;
+  const screen = pane.querySelector(".xterm-screen") as HTMLElement;
+  const p = pane.getBoundingClientRect(), c = screen.getBoundingClientRect();
+  return { paneBottom: p.bottom, canvasBottom: c.bottom, paneScroll: pane.scrollHeight - pane.clientHeight, pageScroll: document.documentElement.scrollHeight - window.innerHeight };
+})() : null;
+
+test("terminal pane fits its container at every window height (no overflow, no page scroll)", async () => {
+  test.setTimeout(120_000);
   live.setState({ tempo: 124, name: "Sunrise" });
   await start("terminal");
-  await app!.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(860, 728));
-  await expect.poll(() => w.evaluate(() => window.innerWidth)).toBe(860);
   await expect(w.getByTestId("terminal")).toContainText("fake claude ready");
+  // The fit rounds to whole rows, so whether the last row spills out depends on the height: try them all, not one lucky one.
+  const bad: string[] = [];
+  for (let h = 700; h <= 730; h++) {
+    await app!.evaluate(({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0].setSize(860, height), h);
+    await expect.poll(() => w.evaluate(() => window.innerHeight)).toBeGreaterThan(h - 60);
+    await w.evaluate(() => new Promise((r) => setTimeout(r, 300))); // the terminal refits
+    const m = await w.evaluate(measure);
+    if (!m || m.canvasBottom > m.paneBottom + 0.5 || m.paneScroll > 0 || m.pageScroll > 0) bad.push(`${h}: ${JSON.stringify(m)}`);
+  }
+  expect(bad).toEqual([]);
+});
+
+test("onboarding sign-in step: the terminal fits its pane", async () => {
+  await app?.close(); // no session in this one: a first run, with Claude Code not signed in yet
+  const o = tempHome();
+  const fb = fakeBin(o);
+  app = await launch(o, appEnv(o, fb, { FAKE_CLAUDE_LOGGED_OUT: "1" }));
+  w = await app.firstWindow();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(860, 760));
+  await expect.poll(() => w.evaluate(() => window.innerWidth)).toBe(860);
+  await w.getByRole("button", { name: "Get started" }).click();
+  await w.getByRole("button", { name: /^Claude\b/ }).click();
+  await expect(w.getByRole("heading", { name: "Sign in to Claude Code" })).toBeVisible();
+  await w.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(w.getByTestId("terminal").locator(".xterm-screen")).toBeVisible();
   await w.evaluate(() => new Promise((r) => setTimeout(r, 600))); // the terminal refits
-  const m = await w.evaluate(() => {
-    const pane = document.querySelector('[data-testid="terminal"]') as HTMLElement;
-    const inner = pane.querySelector(".xterm") as HTMLElement;
-    const p = pane.getBoundingClientRect(), i = inner.getBoundingClientRect();
-    return { paneBottom: p.bottom, innerBottom: i.bottom, paneScroll: pane.scrollHeight - pane.clientHeight, pageScroll: document.documentElement.scrollHeight - window.innerHeight };
-  });
-  expect(m.innerBottom).toBeLessThanOrEqual(m.paneBottom - 6 + 1); // inside the pane's 6 px padding
-  expect(m.paneScroll).toBeLessThanOrEqual(0);
-  expect(m.pageScroll).toBeLessThanOrEqual(0);
+  const m = await w.evaluate(measure);
+  expect(m).not.toBeNull();
+  expect(m!.canvasBottom).toBeLessThanOrEqual(m!.paneBottom + 0.5);
+  expect(m!.paneScroll).toBeLessThanOrEqual(0);
 });

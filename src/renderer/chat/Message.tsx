@@ -37,7 +37,7 @@ function Part({ part, onAnswer }: { part: ChatPart; onAnswer: (id: string, d: Ch
     case "thinking":
       return (
         <details className="thinking">
-          <summary>Thought</summary>
+          <summary><Icon name="chevronRight" size={14} />Thought</summary>
           <div className="thinking-text">{part.text}</div>
         </details>
       );

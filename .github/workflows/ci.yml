@@ -74,7 +74,8 @@ jobs:
           $exe = Get-ChildItem dist-app -Filter "Audial-Assist-Setup-*.exe" | Select-Object -First 1
           if (-not $exe) { throw "no installer in dist-app" }
           foreach ($f in @("dist-app/latest.yml", "$($exe.FullName).blockmap", "dist-app/win-unpacked/resources/bin/uv.exe",
-                           "dist-app/win-unpacked/resources/app-update.yml", "dist-app/win-unpacked/resources/hooks/audial_hook.py")) {
+                           "dist-app/win-unpacked/resources/app-update.yml", "dist-app/win-unpacked/resources/hooks/audial_hook.py",
+                           "dist-app/win-unpacked/resources/fonts/audial-sans/OFL.txt", "dist-app/win-unpacked/resources/NOTICE")) {
             if (-not (Test-Path $f)) { throw "missing: $f" }
           }
           $wheel = Get-ChildItem dist-app/win-unpacked/resources/python -Filter "audial_live-*.whl"

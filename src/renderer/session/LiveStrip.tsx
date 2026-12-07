@@ -15,11 +15,7 @@ function PanelToggle({ panel }: { panel: PanelControl }) {
   const label = panel.open ? "Hide side panel" : n > 0 ? `Show side panel (${n} notice${n === 1 ? "" : "s"})` : "Show side panel";
   return (
     <button className="btn-square panel-toggle" aria-label={label} title={label} aria-expanded={panel.open} aria-controls="side-panel" onClick={panel.toggle}>
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden focusable="false">
-        <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
-        <path d="M10 2.5v11" stroke="currentColor" />
-        {panel.open && <rect x="10" y="3" width="4" height="10" rx="1.2" fill="currentColor" opacity=".55" />}
-      </svg>
+      <Icon name="panel" size={16} />
       {!panel.open && n > 0 && <span className="dot" aria-hidden />}
     </button>
   );

@@ -2,6 +2,7 @@
 // restarts. Once answered (or expired, after Stop), the card says what happened.
 import { memo, useState } from "react";
 import type { ChatDecision, ChatPart, PermissionStatus } from "../../shared/chat";
+import { Icon } from "../icons/Icon";
 import { plain } from "./plain";
 
 type Permission = Extract<ChatPart, { kind: "permission" }>;
@@ -27,7 +28,7 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
   return (
     <div className="perm" data-testid="permission" role="group" aria-label={`The assistant asks: ${what}`}>
       <div className="perm-head">
-        <span className="perm-icon" aria-hidden>?</span>
+        <span className="perm-icon" aria-hidden><Icon name="helpCircle" size={16} /></span>
         <div className="perm-text">
           <span className="perm-ask">The assistant asks to</span>
           <b className="perm-what">{what}</b>

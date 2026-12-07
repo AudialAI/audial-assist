@@ -77,7 +77,7 @@ export function Attachments({ files, setFiles, audial, paste, signIn }: {
         {files.map((f) => (
           <span className="chip small" key={f.path} title={f.path}>
             <Icon name={ICON[f.kind]} size={14} /> {name(f.path)}
-            <button className="link" aria-label={`Remove ${name(f.path)}`} onClick={() => setFiles(files.filter((x) => x.path !== f.path))}>×</button>
+            <button className="link" aria-label={`Remove ${name(f.path)}`} onClick={() => setFiles(files.filter((x) => x.path !== f.path))}><Icon name="x" size={12} /></button>
           </span>
         ))}
       </div>
@@ -91,7 +91,7 @@ export function Attachments({ files, setFiles, audial, paste, signIn }: {
           return (
             <button key={a.id} className={a.id === "add" ? "btn-run" : "btn-quiet"} title={lock ? "Needs an Audial sign-in" : a.prompt}
               onClick={() => { if (lock) signIn(); else { paste(a.prompt); setFiles([]); } }}>
-              {lock && <Icon name="lock" size={13} />}{a.label}
+              {lock && <Icon name="lock" size={13} title="Needs an Audial sign-in" />}{a.label}
             </button>
           );
         })}

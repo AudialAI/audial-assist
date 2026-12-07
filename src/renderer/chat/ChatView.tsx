@@ -208,9 +208,7 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
           <div className="to-bottom">
             <button className="btn-square" aria-label="Scroll to the latest message" title="Scroll to the latest message"
               onClick={() => { stick.current = true; setAtBottom(true); scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }}>
-              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden focusable="false">
-                <path d="M12 5v14M5.5 12.5 12 19l6.5-6.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Icon name="arrowDown" size={16} />
             </button>
           </div>
         )}

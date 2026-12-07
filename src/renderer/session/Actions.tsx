@@ -36,7 +36,7 @@ export function QuickActions({ audial, paste, signIn, live }: { audial: AudialSt
         : (
           <button key={a.label} className="btn-quiet" onClick={() => (a.audial && !audial.signedIn ? signIn() : use(a.id, a.prompt))}
             title={a.audial && !audial.signedIn ? "Needs an Audial sign-in" : a.prompt}>
-            {a.audial && !audial.signedIn && <Icon name="lock" size={13} />}{a.label}
+            {a.audial && !audial.signedIn && <Icon name="lock" size={13} title="Needs an Audial sign-in" />}{a.label}
           </button>
         ))}
       {aligning && <AlignPicker live={live} request={alignRequest} onClose={(text) => { setAligning(false); if (text) use("align", text); }} />}

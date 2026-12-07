@@ -80,14 +80,14 @@ button.link:focus-visible { outline: 2px solid var(--c-brand-green-deep); outlin
 .step h1.brand-title { display: flex; align-items: center; gap: 10px; margin: 0; letter-spacing: -.01em; }
 .step .tagline { margin: 0 0 6px; color: var(--c-fg-muted); font-size: 15px; }
 .step h2 { font-size: 19px; margin: 0 0 4px; }
-.step .terminal { height: 300px; }
+.step .terminal:not(.xterm) { flex: none; height: 300px; }
 .agent-cards { display: grid; gap: 12px; }
 .agent-option { display: grid; gap: 5px; }
 .agent-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 14px; text-align: left; border-radius: 0; background: var(--c-card); border: 1px solid var(--c-line); }
 .agent-card:hover:not(:disabled) { background: var(--c-field); border-color: var(--c-line); }
 .agent-card:focus-visible { outline: 2px solid var(--c-brand-green-deep); outline-offset: 2px; }
 /* "You bring the AI": on the first run's AI choice and in Help. */
-.byo { border: 1px solid var(--c-line); background: var(--c-card); border-radius: 0; padding: 10px 14px; display: grid; gap: 6px; }
+.byo { background: var(--c-card); border-radius: 0; padding: 10px 14px; display: grid; gap: 6px; }
 .byo p { margin: 0; }
 .byo-list { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
 .vendor-links { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: 12px; }
@@ -114,8 +114,10 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .strip .fix { color: var(--c-fg); padding-left: 20px; }
 .main { flex: 1; display: flex; min-height: 0; }
 /* The terminal is dark in both themes: the agents draw colours meant for a dark ground. Keep this in step with TERMINAL_THEME. */
-/* Only the pane: xterm gives its own inner element the classes "terminal xterm" too, which must not be padded again. */
-.terminal:not(.xterm) { flex: 1; min-width: 0; background: #141414; padding: 6px; }
+/* The pane has no padding: @xterm/addon-fit measures the pane and subtracts only the padding of xterm's own element (the
+   one with the classes "terminal xterm"), so the 6 px goes there. */
+.terminal:not(.xterm) { flex: 1; min-width: 0; background: #141414; padding: 0; }
+.terminal.xterm { padding: 6px; }
 .terminal.xterm .xterm-viewport { background-color: transparent; } /* xterm paints it black: the ground shows through instead */
 /* The side panel slides off to the right: its wrapper narrows while the panel keeps its width; hidden once closed. */
 .panel-wrap { flex: none; width: 300px; display: flex; overflow: hidden; transition: width .2s ease, visibility 0s; }
@@ -126,6 +128,7 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .panel { width: 300px; flex: none; border-left: 1px solid var(--c-line); background: var(--c-surface); overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 20px; }
 .panel h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--c-fg-muted); }
 .quick { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.panel .btn-quiet { padding-left: 8px; padding-right: 8px; }
 /* A button that turned into its choices (Vital / Serum 2): side by side, in the button's place. */
 .choice { display: inline-flex; gap: 6px; }
 .quick .choice { display: grid; grid-template-columns: 1fr 1fr; }
@@ -170,7 +173,7 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .drop-overlay { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: var(--c-canvas); border: 1px dashed var(--c-line); pointer-events: none; }
 .drop-overlay > div { display: grid; gap: 4px; text-align: center; font-size: 15px; }
 /* A browser sign-in to Audial waiting: the code to check against the approval page. */
-.audial-code { border: 1px solid var(--c-line); background: var(--c-card); border-radius: 0; padding: 8px 12px; margin-top: 10px; }
+.audial-code { background: var(--c-card); border-radius: 0; padding: 8px 12px; margin-top: 10px; }
 .audial-code p { margin: 2px 0; }
 .audial-code .code { font-family: ui-monospace, Menlo, monospace; font-size: 1.5em; font-weight: 700; letter-spacing: 0.12em; }
 
@@ -222,8 +225,8 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .thinking { font-size: 13px; color: var(--c-fg-muted); }
 .thinking summary { cursor: pointer; list-style: none; display: inline-flex; align-items: center; gap: 6px; user-select: none; }
 .thinking summary::-webkit-details-marker { display: none; }
-.thinking summary::before { content: "›"; display: inline-block; transition: transform .15s; font-size: 15px; line-height: 1; }
-.thinking[open] summary::before { transform: rotate(90deg); }
+.thinking summary .icon-svg { transition: transform .15s; }
+.thinking[open] summary .icon-svg { transform: rotate(90deg); }
 .thinking-text { margin-top: 6px; padding: 8px 12px; background: var(--c-card); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
 
 .reply-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
@@ -262,11 +265,12 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .tool-body { padding: 0 12px 12px; display: grid; gap: 8px; }
 .tool-full, .tool-output { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; }
 .tool-full { color: var(--c-fg-muted); }
-.tool-output { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 260px; overflow: auto; background: var(--c-field); border-radius: 0; padding: 8px 10px; color: var(--c-fg); }
+.tool-output { background: var(--c-field); padding: 8px 10px; color: var(--c-fg); }
 
 .perm { background: var(--c-warning-bg); color: var(--c-fg); border: 0; border-radius: 0; padding: 12px 14px; display: grid; gap: 10px; font-size: 13px; line-height: 1.45; }
 .perm.done { display: flex; align-items: center; gap: 9px; padding: 8px 12px; background: var(--c-card); color: var(--c-fg-muted); }
 .perm-head { display: flex; align-items: center; gap: 10px; }
+.composer-box .send .icon-square { fill: currentColor; }
 .perm-icon { flex: none; width: 24px; height: 24px; border-radius: 0; display: grid; place-items: center; background: var(--c-warning); color: var(--c-warning-bg); font-weight: 700; }
 .perm-text { display: flex; flex-direction: column; min-width: 0; }
 .perm-ask { color: var(--c-fg-muted); font-size: 12px; }
@@ -301,8 +305,9 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .to-bottom button { pointer-events: auto; }
 
 .composer { flex: none; padding: 0 24px 14px; }
-.composer-box { max-width: 760px; margin: 0 auto; background: var(--c-field); border: 0; border-radius: 0; padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; cursor: text; }
-.composer-box:focus-within { outline: 2px solid var(--c-brand-green-deep); outline-offset: 2px; }
+.composer-box { max-width: 760px; margin: 0 auto; background: var(--c-field); border-radius: 0; padding: 10px 10px 8px 14px; display: flex; flex-direction: column; gap: 6px; cursor: text; }
+.composer-box { border: 1px solid transparent; }
+.composer-box:focus-within { border-color: var(--c-fg-faint); }
 .composer textarea { width: 100%; min-height: 24px; resize: none; border: 0; outline: 0; background: none; color: var(--c-fg); font: inherit; font-size: 14px; line-height: 1.55; padding: 4px 4px 0; overflow-y: hidden; }
 .composer textarea::placeholder { color: var(--c-fg-faint); }
 .composer textarea:disabled { cursor: default; }
@@ -352,6 +357,6 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .usage-events code, .shared-log code { font-size: 11px; color: var(--c-fg-muted); }
 .dialog.shared-log { width: min(460px, calc(100vw - 32px)); z-index: 11; }
 .shared-events { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
-.shared-events > li { border-top: 1px solid var(--c-line); padding-top: 6px; }
+.shared-events > li { background: var(--c-card); padding: 6px 8px; }
 .shared-events ul { margin: 4px 0 0; padding-left: 14px; display: grid; gap: 2px; overflow-wrap: anywhere; }
 .shared-events pre { margin: 2px 0 0; white-space: pre-wrap; font-size: 11px; background: var(--c-card); padding: 4px 6px; border-radius: 0; }

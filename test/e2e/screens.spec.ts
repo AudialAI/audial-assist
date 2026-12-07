@@ -10,7 +10,9 @@ import { FakePostHog } from "../fakes/fake-posthog";
 import { agentStarts, appEnv, fakeBin } from "./fakes";
 import { appDir, launch, openDialog, tempHome } from "./helpers";
 
-test.skip(process.platform === "win32", "font rendering differs on Windows");
+// A local design gate, not a CI check: the baselines were recorded on one Mac, and font and GPU rasterisation differ
+// between machines, so a CI runner (macOS or Windows) would not match them. Run it locally before changing the look.
+test.skip(process.platform === "win32" || !!process.env.CI, "baselines are recorded locally; CI rasterises differently");
 
 const THEMES = ["light", "dark"] as const;
 type Theme = (typeof THEMES)[number];
@@ -33,9 +35,11 @@ async function resize(a: ElectronApplication, w: Page, height = 760): Promise<vo
   await a.evaluate(({ BrowserWindow }, h) => BrowserWindow.getAllWindows()[0].setSize(860, h), height);
   await expect.poll(() => w.evaluate(() => window.innerWidth)).toBe(860);
 }
+/** An empty point of the window (its top-left corner, above every screen's content): no hover state in the picture. */
+const PARK = { x: 2, y: 2 };
 const shot = async (w: Page, name: string, theme: Theme, mask: ReturnType<Page["locator"]>[] = []) => {
   await w.evaluate(() => document.fonts.ready); // Audial Sans loaded, so the text does not move after the picture
-  await w.mouse.move(430, 560); // no hover state or focus ring in the picture
+  await w.mouse.move(PARK.x, PARK.y); // no hover state or focus ring in the picture
   await w.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await w.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))); // let the hover state clear
   await expect(w).toHaveScreenshot(`${name}-${theme}.png`, { maxDiffPixelRatio: 0.002, animations: "disabled", caret: "hide", mask });
@@ -138,7 +142,7 @@ for (const theme of THEMES) {
   };
   const stripShot = async (w: Page, name: string) => {
     await w.evaluate(() => document.fonts.ready);
-    await w.mouse.move(430, 560);
+    await w.mouse.move(PARK.x, PARK.y);
     await w.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await expect(w.getByTestId("live-strip")).toHaveScreenshot(`${name}-${theme}.png`, { maxDiffPixelRatio: 0.002, animations: "disabled", caret: "hide" });
   };

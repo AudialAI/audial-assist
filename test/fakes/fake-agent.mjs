@@ -7,7 +7,7 @@ const log = process.env.FAKE_AGENT_LOG;
 const out = (s) => process.stdout.write(s);
 const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: "1.19.3" };
 if (args[0] === "--version") { out(versions[name] + "\n"); process.exit(0); }
-if (name === "claude" && args[0] === "auth") { out('{"loggedIn": true}\n'); process.exit(0); }
+if (name === "claude" && args[0] === "auth") { out(`{"loggedIn": ${process.env.FAKE_CLAUDE_LOGGED_OUT ? "false" : "true"}}\n`); process.exit(0); }
 if (name === "codex" && args[0] === "login") { out("Logged in using ChatGPT\n"); process.exit(0); }
 if (name === "opencode" && args[0] === "providers") { out("└  1 credentials\n"); process.exit(0); }
 if (log) {

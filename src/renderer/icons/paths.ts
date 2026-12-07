@@ -1,8 +1,9 @@
 // Drawings for Audial's own icon set, the one audialmusic.ai uses. Vendored from the site's
 // src/components/brand/icons/paths.ts (audialmusic.ai front end, commit e39ead0); only the icons this app draws.
 // Each is a list of SVG elements on a 24 grid, drawn with a 1.75 stroke, round caps and joins, in the text colour.
-// `folder` and `piano` have no counterpart in the site's set; they are drawn here in the same manner (circles of
-// radius 9 for round icons, straight runs, 2.5 corners on boxes, nothing finer than 1.5 px).
+// `folder`, `piano`, `arrowUp`, `arrowDown`, `paperclip` and `panel` have no counterpart in the site's set; they are drawn
+// here in the same manner (circles of radius 9 for round icons, straight runs, 2.5 corners on boxes, nothing finer than
+// 1.5 px). `helpCircle` is the site's.
 
 export type IconNode = readonly (readonly ["path" | "circle" | "rect", Readonly<Record<string, string | number>>])[];
 export type Drawing = { readonly nodes: IconNode };
@@ -19,6 +20,7 @@ export const ICONS = {
   chevronRight: line("m9 6 6 6-6 6"),
   play: line("M7.5 5v14l12-7Z"),
   square: { nodes: [["rect", { x: 5, y: 5, width: 14, height: 14, rx: 2.5 }]] },
+  helpCircle: { nodes: [ring, ["path", { d: "M9.25 9.5a2.75 2.75 0 1 1 3.85 2.52c-.66.29-1.1.93-1.1 1.65v.33M12 16.75h.01" }]] },
   minusCircle: { nodes: [ring, ["path", { d: "M8 12h8" }]] },
   spinner: line("M12 3a9 9 0 1 1-9 9"),
   alertTriangle: line(
@@ -54,6 +56,10 @@ export const ICONS = {
   },
   fileText: line(`${page}M8.5 9.5H11M8.5 13h7M8.5 16.5h7`),
   // Drawn here (not in the site's set): a folder, and a keyboard for MIDI.
+  arrowUp: line("M12 20V4M6.5 9.5 12 4l5.5 5.5"),
+  arrowDown: line("M12 4v16M6.5 14.5 12 20l5.5-5.5"),
+  paperclip: line("M20.5 11.5 12 20a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"),
+  panel: { nodes: [["rect", { x: 3.5, y: 4.5, width: 17, height: 15, rx: 2.5 }], ["path", { d: "M14.5 4.5v15" }]] },
   folder: line("M3.5 7.5A2.5 2.5 0 0 1 6 5h3.5l2.5 2.5h6A2.5 2.5 0 0 1 20.5 10v7.5A2.5 2.5 0 0 1 18 20H6a2.5 2.5 0 0 1-2.5-2.5Z"),
   piano: {
     nodes: [
