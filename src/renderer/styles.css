@@ -1,12 +1,32 @@
-/* audialmusic.ai's dark theme (the site's Tailwind config and the slate/indigo classes its pages use), so the
-   site, the app and its videos read as one product: the navy background (primary #0d1117) and cards (primary-light
-   #1c2333), slate text, indigo links (indigo-400) and buttons (indigo-600), emerald, amber and rose for states. */
+/* Colour tokens: audialmusic.ai's light and dark values. Light is the default; dark applies when the window's theme is
+   dark (Electron sets prefers-color-scheme from the Appearance setting: System follows the computer). */
 :root {
-  --bg: #0d1117; --panel: #151b27; --panel-2: #1c2333; --line: #283246; --text: #e2e8f0; --muted: #94a3b8;
-  --accent: #818cf8; --accent-strong: #4f46e5; --ok: #10b981; --warn: #fbbf24; --bad: #fb7185; --code-bg: #0a0e15;
+  --c-canvas: #FFFFFF; --c-surface: #FFFFFF; --c-field: #EEECEE; --c-card: #F5F5F3; --c-line: #DCDCDC; --c-rule: #E5E5E3;
+  --c-fg: #111111; --c-fg-muted: #555555; --c-fg-faint: #666666;
+  --c-solid: #1E1E1E; --c-solid-on: #FFFFFF; --c-solid-hover: #000000; --c-logo: #1D1D1D;
+  --c-brand-green: #37D874; --c-brand-green-deep: #1B7A43; --c-brand-cyan: #09C9ED;
+  --c-danger: #C2361F; --c-danger-bg: #FDE8E4; --c-warning: #8A5A00; --c-warning-bg: #FFF3D6;
+  --c-success: #1B7A43; --c-success-bg: #E3F6EA; --c-wave: #808080;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --c-canvas: #1D1D1D; --c-surface: #242424; --c-field: #333333; --c-card: #2A2A2A; --c-line: #3D3D3D; --c-rule: #2E2E2E;
+    --c-fg: #F2F2F2; --c-fg-muted: #B8B8B8; --c-fg-faint: #9C9C9C;
+    --c-solid: #F2F2F2; --c-solid-on: #1D1D1D; --c-solid-hover: #FFFFFF; --c-logo: #FFFFFF;
+    --c-brand-green: #37D874; --c-brand-green-deep: #6BD386; --c-brand-cyan: #5CC7E0;
+    --c-danger: #FF7A66; --c-danger-bg: #3A1F1A; --c-warning: #F2C14E; --c-warning-bg: #332A12;
+    --c-success: #6BD386; --c-success-bg: #17301F; --c-wave: #858585;
+    color-scheme: dark;
+  }
+}
+/* The earlier names, mapped onto the tokens so the rest of this sheet keeps working until the screens are restyled. */
+:root {
+  --bg: var(--c-canvas); --panel: var(--c-surface); --panel-2: var(--c-field); --line: var(--c-line);
+  --text: var(--c-fg); --muted: var(--c-fg-muted); --accent: var(--c-brand-green-deep); --accent-strong: var(--c-solid);
+  --ok: var(--c-success); --warn: var(--c-warning); --bad: var(--c-danger); --code-bg: var(--c-card);
   --radius: 10px;
   --font: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color-scheme: dark;
 }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
@@ -14,8 +34,8 @@ body { background: var(--bg); color: var(--text); font: 13px/1.45 var(--font); }
 button { font: inherit; color: inherit; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: .5; cursor: default; }
-button.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: #fff; font-weight: 600; }
-button.primary:hover:not(:disabled) { background: #6366f1; border-color: #6366f1; }
+button.primary { background: var(--accent-strong); border-color: var(--accent-strong); color: var(--c-solid-on); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--c-solid-hover); border-color: var(--c-solid-hover); }
 a { color: var(--accent); }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
@@ -61,7 +81,7 @@ label.check, label.radio { display: flex; align-items: center; gap: 8px; cursor:
 .strip .nudge, .strip .fix { margin: 0; color: var(--warn); }
 .strip .fix { color: var(--text); padding-left: 20px; }
 .main { flex: 1; display: flex; min-height: 0; }
-.terminal { flex: 1; min-width: 0; background: var(--code-bg); padding: 6px; }
+.terminal { flex: 1; min-width: 0; background: #0a0e15; /* dark in both themes; matches TerminalPane.tsx until it is restyled */ padding: 6px; }
 /* The side panel slides off to the right: its wrapper narrows while the panel keeps its width; hidden once closed. */
 .panel-wrap { flex: none; width: 300px; display: flex; overflow: hidden; transition: width .2s ease, visibility 0s; }
 .panel-wrap.closed { width: 0; visibility: hidden; transition: width .2s ease, visibility 0s .2s; }

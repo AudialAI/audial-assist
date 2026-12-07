@@ -86,7 +86,7 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     expect(fs.existsSync(path.join(home, "Music", "Audial for Live"))).toBe(false); // a fresh install: the new names only
     expect(start.env.AUDIAL_APP_SOCKET).toBe(hubPath(home));
     const settings = JSON.parse(fs.readFileSync(path.join(appDir(home), "settings.json"), "utf8"));
-    expect(settings).toEqual({ agent: "claude", freedom: "free", openWithLive: true, onboarded: true, chatStyle: "chat", speed: "fast" });
+    expect(settings).toEqual({ agent: "claude", freedom: "free", openWithLive: true, onboarded: true, chatStyle: "chat", speed: "fast", appearance: "system" });
     await expect(w.getByTestId("composer")).toBeVisible();
     expect(fs.readFileSync(f.uvLog, "utf8")).toContain("audial-live install");
   } finally {

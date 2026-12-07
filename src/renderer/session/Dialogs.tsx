@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { APP_NAME, CONTACT } from "../../shared/brand";
-import type { AgentId, AgentInfo, AudialStatus, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
+import type { AgentId, AgentInfo, AudialStatus, Appearance, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
 import { AGENT_NAMES } from "../../shared/types";
 import { YouBringTheAi } from "../onboarding/byoAi";
 import { UsageSettings } from "../usage/Usage";
@@ -109,6 +109,7 @@ function ReportProblem() {
   );
 }
 
+const APPEARANCE_CHOICES: [Appearance, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 const STYLES: [ChatStyle, string][] = [["chat", "Chat (recommended)"], ["terminal", "Terminal"]];
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -140,6 +141,14 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       {(s.freedom !== start?.freedom || s.chatStyle !== start?.chatStyle) && (
         <button className="primary" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
       )}
+      <h4>Appearance</h4>
+      <div role="radiogroup" aria-label="Appearance">
+        {APPEARANCE_CHOICES.map(([a, label]) => (
+          <label key={a} className="radio">
+            <input type="radio" name="appearance-setting" checked={s.appearance === a} onChange={() => void save({ appearance: a })} /> {label}
+          </label>
+        ))}
+      </div>
       <label className="check">
         <input type="checkbox" checked={s.openWithLive} onChange={(e) => { const on = e.target.checked; setS({ ...s, openWithLive: on }); void window.audial.setOpenWithLive(on); }} />
         Open {APP_NAME} when Live starts

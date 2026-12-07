@@ -1,16 +1,21 @@
 import fs from "node:fs";
 import path from "node:path";
-import { SPEEDS, type Settings } from "../shared/types";
+import { APPEARANCES, SPEEDS, type Settings } from "../shared/types";
 import { paths } from "./paths";
 
-export const DEFAULT_SETTINGS: Settings = { agent: null, freedom: "free", openWithLive: true, onboarded: false, chatStyle: "chat", speed: "fast" };
+export const DEFAULT_SETTINGS: Settings = { agent: null, freedom: "free", openWithLive: true, onboarded: false, chatStyle: "chat", speed: "fast", appearance: "system" };
+
+/** A settings file's content as Settings: missing keys take their defaults, unknown values fall back to them. */
+export function normaliseSettings(raw: unknown): Settings {
+  const s: Settings = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === "object" ? raw : {}) };
+  if (!SPEEDS.includes(s.speed)) s.speed = DEFAULT_SETTINGS.speed;
+  if (!APPEARANCES.includes(s.appearance)) s.appearance = DEFAULT_SETTINGS.appearance;
+  return s;
+}
 
 export function loadSettings(): Settings {
   try {
-    const raw = JSON.parse(fs.readFileSync(paths().settingsFile, "utf8"));
-    const s: Settings = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === "object" ? raw : {}) };
-    if (!SPEEDS.includes(s.speed)) s.speed = DEFAULT_SETTINGS.speed;
-    return s;
+    return normaliseSettings(JSON.parse(fs.readFileSync(paths().settingsFile, "utf8")));
   } catch {
     return { ...DEFAULT_SETTINGS };
   }

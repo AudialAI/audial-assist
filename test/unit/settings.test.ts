@@ -82,9 +82,9 @@ test("a broken record falls back to the rule; AUDIAL_ROOT still wins over a reco
 });
 
 test("settings defaults and round-trip", () => {
-  expect(loadSettings()).toEqual({ agent: null, freedom: "free", openWithLive: true, onboarded: false, chatStyle: "chat", speed: "fast" });
-  saveSettings({ agent: "codex", freedom: "ask", openWithLive: false, onboarded: true, chatStyle: "terminal", speed: "thorough" });
-  expect(loadSettings()).toEqual({ agent: "codex", freedom: "ask", openWithLive: false, onboarded: true, chatStyle: "terminal", speed: "thorough" });
+  expect(loadSettings()).toEqual({ agent: null, freedom: "free", openWithLive: true, onboarded: false, chatStyle: "chat", speed: "fast", appearance: "system" });
+  saveSettings({ agent: "codex", freedom: "ask", openWithLive: false, onboarded: true, chatStyle: "terminal", speed: "thorough", appearance: "system" });
+  expect(loadSettings()).toEqual({ agent: "codex", freedom: "ask", openWithLive: false, onboarded: true, chatStyle: "terminal", speed: "thorough", appearance: "system" });
 });
 
 test("settings from before the speed choice, or with an unknown speed, get Fast", () => {

@@ -12,6 +12,8 @@ import { startTelemetry, telemetry } from "./telemetry";
 import { setupTray, teardownTray } from "./tray";
 import { setupUpdates } from "./update/electron";
 import { createWindow } from "./window";
+import { applyAppearance } from "./appearance";
+import { loadSettings } from "./settings";
 
 app.setName(APP_NAME);
 // Windows: notifications belong to the app's id (the installer's shortcut carries the same one).
@@ -99,6 +101,7 @@ if (!app.requestSingleInstanceLock()) {
     // holds the start.
     gate = await prepare();
     if (!gate) await start();
+    applyAppearance(loadSettings().appearance); // before the window exists, so it opens in the right theme
     win = createWindow();
     // Closing the window keeps the app (and the assistant) running in the menu bar; Quit really quits.
     win.on("close", (e) => {
