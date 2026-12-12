@@ -788,6 +788,19 @@ test("Cancel, ↑ and Stop bring queued messages back to the box, and Claude Cod
   await expect(w.getByTestId("msg-user")).toHaveCount(1); // nothing ran after the stop
 });
 
+test("↑ keeps the order sent when Claude Code is slow to give one of them back", async () => {
+  await start("claude", { FAKE_SLOW_CANCEL: "second" });
+  await say("slow");
+  await expect(reply("Working")).toHaveCount(1);
+  await queue("first");
+  await queue("second");
+  await queue("third");
+  await box().press("ArrowUp");
+  await expect(w.getByTestId("queued")).toHaveCount(0);
+  await expect(box()).toHaveValue("first\n\nsecond\n\nthird"); // "second" came back last, after Stop's 1 s wait
+  await composer().getByRole("button", { name: "Stop" }).click();
+});
+
 test("Codex: a message sent while it works joins the turn in progress", async () => {
   await start("codex");
   await say("slow");

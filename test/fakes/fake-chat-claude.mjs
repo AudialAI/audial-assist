@@ -226,8 +226,11 @@ export async function run(args) {
         else if (sub === "interrupt") { reply({ still_queued: queue.map((q) => q.uuid) }); if (!stubborn) { onInterrupt?.(); onInterrupt = null; } }
         else if (sub === "cancel_async_message") {
           const i = queue.findIndex((q) => q.uuid === m.request.message_uuid);
+          // FAKE_SLOW_CANCEL: the text of a message this fake is slow (1.5 s) to give back, as on a busy machine.
+          const slow = i >= 0 && process.env.FAKE_SLOW_CANCEL && queue[i].text === process.env.FAKE_SLOW_CANCEL;
           if (i >= 0) queue.splice(i, 1);
-          reply({ cancelled: i >= 0, message_uuid: m.request.message_uuid });
+          const answer = () => reply({ cancelled: i >= 0, message_uuid: m.request.message_uuid });
+          if (slow) setTimeout(answer, 1500); else answer();
         }
         else send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `Unsupported control request subtype: ${sub}` } });
         continue;

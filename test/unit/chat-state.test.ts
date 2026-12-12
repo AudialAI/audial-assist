@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyChatEvent, emptyChat, isChatDecision, MAX_ITEMS, MAX_OUTPUT, QueueWatch, toolLabel, type ChatEvent, type ChatState } from "../../src/shared/chat";
+import { applyChatEvent, emptyChat, isChatDecision, MAX_ITEMS, MAX_OUTPUT, QueueWatch, restoreDraft, toolLabel, type ChatEvent, type ChatState, type QueuedMessage } from "../../src/shared/chat";
 
 const run = (events: ChatEvent[], s: ChatState = emptyChat()) => events.reduce(applyChatEvent, s);
 const user = (id = "u1"): ChatEvent => ({ type: "user", id, at: 1, text: "hi", files: [] });
@@ -71,6 +71,24 @@ describe("chat reducer", () => {
     expect(w.snapshot(next).map((x) => x.id)).toEqual(["f"]);
     expect(back([{ type: "unqueued", ids: ["g"] }])).toEqual(["g"]);
     expect(back([{ type: "unqueued", ids: ["zz"] }])).toEqual([]);
+  });
+
+  it("restoreDraft: what comes back stays one block in the box, in the order sent, however it arrives", () => {
+    const m = (text: string, at: number): QueuedMessage => ({ id: text, at, text, files: [], step: true, cancellable: true });
+    let r = restoreDraft("", null, [m("second", 2), m("third", 3)]);
+    expect(r.draft).toBe("second\n\nthird");
+    // One that comes back late (its assistant was slow to give it back) joins the block in its place.
+    r = restoreDraft("", null, [m("second", 2)]);
+    r = restoreDraft(r.draft, r.restored, [m("third", 3)]);
+    expect(r.draft).toBe("second\n\nthird");
+    r = restoreDraft("third", { msgs: [m("third", 3)], text: "third" }, [m("second", 2)]);
+    expect(r.draft).toBe("second\n\nthird");
+    // What's typed after the block stays after it; a box changed since starts a new block ahead of what's there.
+    r = restoreDraft("first\nhello", { msgs: [m("first", 1)], text: "first" }, [m("fourth", 4)]);
+    expect(r.draft).toBe("first\n\nfourth\nhello");
+    r = restoreDraft("my own words", { msgs: [m("first", 1)], text: "first" }, [m("fourth", 4)]);
+    expect(r.draft).toBe("fourth\nmy own words");
+    expect(restoreDraft("", { msgs: [], text: "" }, [m("x", 5)]).draft).toBe("x");
   });
 
   it("a finished tool never goes back to running", () => {

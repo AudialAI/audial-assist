@@ -203,3 +203,19 @@ export class QueueWatch {
     return [];
   }
 }
+
+/** The block of text last given back to the message box, and the messages it holds. */
+export interface Restored { msgs: QueuedMessage[]; text: string }
+
+/**
+ * Puts messages taken back into the message box: one block, in the order they were sent, ahead of what's typed there.
+ * Messages that come back separately (an assistant slow to give one back) join the last block while the box still
+ * starts with it; otherwise they start a new block.
+ */
+export function restoreDraft(draft: string, last: Restored | null, msgs: QueuedMessage[]): { draft: string; restored: Restored } {
+  const joins = last !== null && last.text !== "" && draft.startsWith(last.text);
+  const all = joins ? [...last.msgs, ...msgs].sort((a, b) => a.at - b.at) : msgs;
+  const rest = joins ? draft.slice(last.text.length).replace(/^\n+/, "") : draft;
+  const text = all.map((q) => q.text).filter(Boolean).join("\n\n");
+  return { draft: [text, rest].filter(Boolean).join("\n"), restored: { msgs: all, text } };
+}

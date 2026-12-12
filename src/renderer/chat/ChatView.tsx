@@ -3,7 +3,7 @@
 // Messages sent while a reply runs wait at the end of the chat, marked Queued, until the assistant reads them.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { Attached } from "../../shared/attach";
-import type { ChatDecision, ChatItem, QueuedMessage } from "../../shared/chat";
+import { restoreDraft, type ChatDecision, type ChatItem, type QueuedMessage, type Restored } from "../../shared/chat";
 import { AGENT_NAMES, type AudialStatus } from "../../shared/types";
 import { QUICK, type Quick } from "../session/Actions";
 import type { Queued } from "../session/SessionView";
@@ -56,15 +56,24 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
   /** The Live set open now (a waiting message remembers the set it was written for). */
   setId: string | null;
 }) {
-  // A message taken back (Cancel, the queue's after Stop or ↑) goes back to the box, before what's typed there now.
+  // A message held while the assistant starts, taken back (Cancel, or refused), goes back to the box, before what's typed there now.
   const giveBack = useCallback((q: { text: string; files: Attached[] }) => {
     setDraft((d) => [q.text, d].filter(Boolean).join("\n"));
     setFiles((cur) => [...q.files, ...cur.filter((c) => !q.files.some((x) => x.path === c.path))]);
   }, [setDraft, setFiles]);
+  // Queued messages taken back unread: one block at the top of the box, in the order sent, even when they come back
+  // separately. The draft is read from a ref, so two that come back before the next render both count.
+  const draftNow = useRef(draft);
+  draftNow.current = draft;
+  const restored = useRef<Restored | null>(null);
   const { state, agent, resets, send, interrupt, unqueue, answer } = useChat(useCallback((msgs: QueuedMessage[]) => {
+    const r = restoreDraft(draftNow.current, restored.current, msgs);
+    restored.current = r.restored;
+    draftNow.current = r.draft;
+    setDraft(r.draft);
     const files = msgs.flatMap((q) => q.files).filter((f, i, all) => all.findIndex((g) => g.path === f.path) === i);
-    giveBack({ text: msgs.map((q) => q.text).filter(Boolean).join("\n\n"), files });
-  }, [giveBack]));
+    setFiles((cur) => [...files, ...cur.filter((c) => !files.some((x) => x.path === c.path))]);
+  }, [setDraft, setFiles]));
   const name = agent ? AGENT_NAMES[agent] : "the assistant";
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
