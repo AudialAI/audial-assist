@@ -303,10 +303,10 @@ test("OpenCode's question tool is off in the chat view (which has no picker for 
   }
 });
 
-test("claude chat style: stream-json, stdio permissions, no Stop hook, AskUserQuestion off", () => {
+test("claude chat style: stream-json, stdio permissions, messages echoed when read, no Stop hook, AskUserQuestion off", () => {
   const s = buildLaunch(ctx("claude", { style: "chat" }));
-  expect(s.args.slice(0, 11)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--include-partial-messages", "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion"]);
+  expect(s.args.slice(0, 12)).toEqual(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion"]);
   expect(s.args).toContain("--mcp-config");
   const hooks = json(s, "claude-settings.json").hooks;
   expect(hooks.Stop).toBeUndefined();

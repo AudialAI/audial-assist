@@ -19,7 +19,7 @@ import { signIn, signOut, status as audialStatus } from "./audial/auth";
 import { readCredentials } from "./audial/credentials";
 import { listExports } from "./exports";
 import { existingFiles, resolveFile } from "./files";
-import { chatContextFor, promptContext } from "./hub/context";
+import { chatContextFor, liveContextText, promptContext, PromptIds } from "./hub/context";
 import { startHub } from "./hub/server";
 import { TurnTracker } from "./hub/turns";
 import { LiveConnection } from "./live/client";
@@ -117,12 +117,15 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     // A turn closed late by the next prompt (Esc) isn't marked: the producer may have edited since, and the list
     // then says it includes that reply's own changes.
     onTurnEnded: (_t, o) => { void audialCheck(); if (!o.late) return mirror.turnEnd(); } });
+  const promptIds = new PromptIds();
   const hub = await startHub(p.hubSocket, {
     onLog: (e) => turns.onToolEvent(e),
     onHook: async (agent, event, payload, launch) => {
       if (agent === "claude" && event === "prompt") {
         // A late hook from an agent the app already replaced takes nothing meant for the current one.
         if (!turns.isCurrentLaunch(launch)) return promptContext(live.state, null);
+        // A message Claude Code read mid-reply (sent while it worked) joins the turn in progress.
+        if (promptIds.midReply(payload)) return liveContextText(live.state);
         // A new prompt: if the last turn was interrupted (Esc never sends Stop), close it now, before this one starts.
         const interrupted = await turns.endTurn(agent, {}, launch, { late: true });
         if (runner?.style === "terminal") usage?.terminalPrompt(interrupted);
@@ -180,6 +183,8 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     style: () => settings.chatStyle,
     chat: (agent, logFile) => new ChatSession({
       agent, logFile, context: chatContextFor(agent, live, turns, mirror),
+      // A message read mid-reply gets only the [Live] line (Claude Code's from its prompt hook).
+      steerContext: agent === "claude" ? undefined : () => liveContextText(live.state),
       adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION) : new OpenCodeChat(),
     }),
     configDir: (ws) => path.join(p.agentConfig, ws.id),
@@ -385,6 +390,8 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   });
   handle(CH.chatSend, (text: string, files: unknown) => runner.chat?.send(String(text ?? ""), kinds((Array.isArray(files) ? files : []).map((f: any) => f?.path))) ?? false);
   handle(CH.chatInterrupt, () => runner.chat?.interrupt());
+  handle(CH.chatUnqueue, (id: unknown) => (typeof id === "string" && runner.chat ? runner.chat.unqueue(id) : false));
+  handle(CH.chatUnqueueAll, () => runner.chat?.unqueueAll());
   handle(CH.chatAnswer, (id: unknown, d: unknown) => { if (typeof id === "string" && isChatDecision(d)) runner.chat?.answer(id, d); });
   handle(CH.chatModels, async () => (await runner.chat?.models()) ?? []);
   handle(CH.chatSetModel, (id: string) => runner.chat?.setModel(id));

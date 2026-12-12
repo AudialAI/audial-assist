@@ -44,6 +44,9 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
   private threadEffort: string | null = null;
   /** The user's own model_reasoning_effort (their config, read without a model call), once asked. */
   private configEffort: Promise<string | null> | null = null;
+  /** Messages handed over mid-reply (by our id) that Codex hasn't read yet, and those waiting for the turn's id. */
+  private steered = new Set<string>();
+  private steerLater: { id: string; input: ChatInput }[] = [];
 
   constructor(private readonly appVersion = "0.0.0") { super(); }
 
@@ -104,12 +107,32 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     this.turnId = null;
     this.wantInterrupt = false;
     this.lastError = "";
-    const params: Json = {
-      threadId: this.threadId,
-      input: [{ type: "text", text: input.text, text_elements: [] }, ...input.images.map((path) => ({ type: "localImage", path }))],
-    };
+    const params: Json = { threadId: this.threadId, input: this.inputItems(input) };
     if (this.chosenModel) params.model = this.chosenModel;
     void this.startTurn(params);
+  }
+
+  private inputItems(input: ChatInput): Json[] {
+    return [{ type: "text", text: input.text, text_elements: [] }, ...input.images.map((path) => ({ type: "localImage", path }))];
+  }
+
+  /** turn/steer: Codex adds the message to the running turn and reads it at its next step. */
+  steer(id: string, input: ChatInput): boolean {
+    if (!this.alive() || !this.working) return false;
+    this.steered.add(id);
+    if (this.turnId) this.sendSteer(id, input);
+    else this.steerLater.push({ id, input });
+    return true;
+  }
+
+  private sendSteer(id: string, input: ChatInput): void {
+    this.request("turn/steer", { threadId: this.threadId, expectedTurnId: this.turnId, clientUserMessageId: id, input: this.inputItems(input) })
+      .catch(() => this.unread(id));
+  }
+
+  /** Codex won't read it (it refused, or the turn ended first): the session sends it after the turn instead. */
+  private unread(id: string): void {
+    if (this.steered.delete(id)) this.emit("steer-failed", id);
   }
 
   private async startTurn(params: Json): Promise<void> {
@@ -166,7 +189,9 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     if (this.wantInterrupt) {
       this.wantInterrupt = false;
       this.interrupt();
+      return; // what waits for the id is handed back when the turn ends
     }
+    for (const s of this.steerLater.splice(0)) this.sendSteer(s.id, s.input);
   }
 
   answer(permissionId: string, decision: ChatDecision): void {
@@ -274,6 +299,8 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     this.turnId = null;
     this.wantInterrupt = false;
     this.approvals.clear();
+    this.steerLater = [];
+    for (const id of [...this.steered]) this.unread(id); // before the turn ends, so they go after it
     this.event({ type: "turn-end", stopped });
   }
 
@@ -368,6 +395,9 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     switch (item.type) {
       case "agentMessage":
         this.event({ type: "text", id, text: item.text ?? "" });
+        return;
+      case "userMessage": // ours carries the id we gave it (turn/steer's clientUserMessageId)
+        if (typeof item.clientId === "string" && this.steered.delete(item.clientId)) this.emit("taken", item.clientId);
         return;
       case "reasoning": {
         if (!done) return;

@@ -64,6 +64,8 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
   private counter = 0;
   private speed: Speed = "thorough";
   private toolsTimer: NodeJS.Timeout | null = null;
+  /** Messages handed over mid-reply (by our uuid) that Claude Code hasn't read yet. */
+  private steered = new Set<string>();
 
   start(spec: LaunchSpec, baseEnv: Record<string, string>): Promise<void> {
     this.args = spec.args;
@@ -83,6 +85,7 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
       onLines(proc.stdout, (line) => this.line(line));
       proc.on("close", (code) => {
         this.exited = true;
+        this.steered.clear();
         if (this.toolsTimer) { clearTimeout(this.toolsTimer); this.toolsTimer = null; }
         const resuming = this.args.includes("--resume");
         for (const r of this.requests.values()) r.reject(new Error("Claude Code exited."));
@@ -123,6 +126,36 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
       this.emitEvent({ type: "error", text: "The assistant isn't running." });
       return;
     }
+    this.turnRunning = true;
+    this.write({ type: "user", message: { role: "user", content: this.content(input) }, parent_tool_use_id: null, session_id: "" });
+  }
+
+  /**
+   * Claude Code queues a message written mid-reply and reads it after its current step (or, when the reply ends
+   * first, runs it as the next one): exactly what its own CLI does with a message typed while it works. It echoes the
+   * message (--replay-user-messages) when it reads it, under our uuid.
+   */
+  steer(id: string, input: ChatInput): boolean {
+    if (this.exited || this.killed || !this.turnRunning) return false;
+    this.steered.add(id);
+    this.write({ type: "user", message: { role: "user", content: this.content(input) }, parent_tool_use_id: null, session_id: "", uuid: id });
+    return true;
+  }
+
+  /**
+   * cancel_async_message: Claude Code withdraws a message it hasn't read yet. Its "no" means it has read it (or is
+   * reading it now): that counts as read, in case its echo was missed.
+   */
+  async unsteer(id: string): Promise<boolean> {
+    if (!this.steered.has(id)) return false;
+    const r = await this.request("cancel_async_message", { message_uuid: id }).catch(() => null);
+    if (r?.cancelled === false) this.read(id);
+    if (r?.cancelled !== true) return false;
+    this.steered.delete(id);
+    return true;
+  }
+
+  private content(input: ChatInput): string | Json[] {
     let text = input.text;
     const images: Json[] = [];
     for (const file of input.images) {
@@ -132,9 +165,7 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
       if (mime && data) images.push({ type: "image", source: { type: "base64", media_type: mime, data: data.toString("base64") } });
       else text += `\n\n"${file}"`;
     }
-    const content = images.length ? [...(text ? [{ type: "text", text }] : []), ...images] : text;
-    this.turnRunning = true;
-    this.write({ type: "user", message: { role: "user", content }, parent_tool_use_id: null, session_id: "" });
+    return images.length ? [...(text ? [{ type: "text", text }] : []), ...images] : text;
   }
 
   interrupt(): void {
@@ -265,6 +296,7 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
     try { m = JSON.parse(raw); } catch { return; }
     if (!m || typeof m !== "object") return;
     if (typeof m.session_id === "string" && m.session_id) this.chatId(m.session_id);
+    if (m.type === "user" && m.isReplay) return this.read(m.uuid);
     // A sub-agent's own lines (parent_tool_use_id set) stay out of the chat; the parent's Task tool row shows it.
     if (m.parent_tool_use_id && ["stream_event", "assistant", "user"].includes(m.type)) return;
     switch (m.type) {
@@ -338,6 +370,13 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
     }
   }
 
+  /** Claude Code read a message we handed it (its echo of it). After a reply ended, that starts the next one. */
+  private read(uuid: unknown): void {
+    if (typeof uuid !== "string" || !this.steered.delete(uuid)) return;
+    this.turnRunning = true;
+    this.emit("taken", uuid);
+  }
+
   private userLine(message: Json): void {
     if (!Array.isArray(message.content)) return;
     for (const b of message.content) {
@@ -354,6 +393,8 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
       if (Array.isArray(m.errors)) this.startErrors = m.errors.map(String).join("\n");
       return;
     }
+    // The messages this reply read, in case an echo was missed.
+    for (const u of Array.isArray(m.user_message_uuids) ? m.user_message_uuids : []) this.read(u);
     this.turnRunning = false;
     const stopped = m.subtype === "error_during_execution" || String(m.terminal_reason ?? "").startsWith("aborted");
     if (m.is_error && !stopped) this.emitEvent({ type: "error", text: clip(String(m.result ?? ""), 500) });

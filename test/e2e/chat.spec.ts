@@ -729,6 +729,79 @@ test("the message box takes typing while the assistant starts, and the message g
   expect(sentToClaude().filter((t) => t.includes("hello early"))).toHaveLength(1);
 });
 
+/** Type a message and press Enter while a reply runs: it waits for the assistant (Queued). */
+async function queue(text: string): Promise<void> {
+  await expect(composer().getByRole("button", { name: "Stop" })).toBeVisible();
+  await box().fill(text);
+  await box().press("Enter");
+  await expect(box()).toHaveValue("");
+}
+
+test("a message sent while the assistant works waits as Queued, then joins the reply once it reads it", async () => {
+  await start();
+  await say("steps slow");
+  await expect(w.getByTestId("tool").first()).toBeVisible();
+  await expect(composer().getByText("Enter to queue · Esc to stop")).toBeVisible();
+  await box().fill("use the 808");
+  await expect(composer().getByRole("button", { name: "Stop" })).toBeVisible(); // both, while there's something to send
+  await expect(composer().getByRole("button", { name: "Send" })).toBeEnabled();
+  await box().press("Enter");
+  const queued = w.getByTestId("queued");
+  await expect(queued).toContainText("use the 808");
+  await expect(queued).toContainText("Queued · Claude Code reads it after its current step");
+  await expect(queued).toHaveCount(0); // read after the step in progress
+  await expect(w.getByTestId("msg-user")).toHaveCount(2);
+  await expect(w.getByTestId("msg-user").last()).toHaveText("use the 808");
+  await expect(reply("Noted: use the 808.")).toHaveCount(1);
+  await expect(composer().getByRole("button", { name: "Stop" })).toHaveCount(0);
+  expect(sentToClaude().filter((t) => t.includes("use the 808"))).toHaveLength(1);
+});
+
+test("Cancel, ↑ and Stop bring queued messages back to the box, and Claude Code reads none of them", async () => {
+  await start();
+  await say("slow");
+  await expect(reply("Working")).toHaveCount(1);
+  await queue("first");
+  await queue("second");
+  await expect(w.getByTestId("queued")).toHaveCount(2);
+  await w.getByTestId("queued").first().getByRole("button", { name: "Cancel" }).click();
+  await expect(w.getByTestId("queued")).toHaveCount(1);
+  await expect(box()).toHaveValue("first");
+  await box().fill("");
+  await queue("third");
+  await box().press("ArrowUp"); // as in the CLI: what waits comes back to edit, in order
+  await expect(w.getByTestId("queued")).toHaveCount(0);
+  await expect(box()).toHaveValue("second\n\nthird");
+  await box().fill("");
+  await queue("fourth");
+  await composer().getByRole("button", { name: "Stop" }).click();
+  await expect(w.getByTestId("msg-assistant").last()).toContainText("Stopped");
+  await expect(w.getByTestId("queued")).toHaveCount(0);
+  await expect(box()).toHaveValue("fourth");
+  await new Promise((r) => setTimeout(r, 300));
+  // Each went to Claude Code at once (to be read after its current step) and was taken back with cancel_async_message.
+  const lines = fs.readFileSync(f.agentLog + ".stdin", "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const handed = lines.filter((m) => m.type === "user" && m.uuid).map((m) => m.uuid);
+  const cancelled = lines.filter((m) => m.request?.subtype === "cancel_async_message").map((m) => m.request.message_uuid);
+  expect(handed).toHaveLength(4);
+  expect(cancelled).toEqual(handed);
+  await expect(w.getByTestId("msg-user")).toHaveCount(1); // nothing ran after the stop
+});
+
+test("Codex: a message sent while it works joins the turn in progress", async () => {
+  await start("codex");
+  await say("slow");
+  await expect(w.getByTestId("tool").first()).toBeVisible();
+  await queue("also the hats");
+  await expect(w.getByTestId("msg-user").last()).toHaveText("also the hats");
+  await expect(w.getByTestId("queued")).toHaveCount(0);
+  const steer = fs.readFileSync(f.agentLog + ".stdin", "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l))
+    .find((m) => m.method === "turn/steer");
+  expect(steer.params.input[0].text).toMatch(/^\[Live\] .*\n\nalso the hats$/s); // only the [Live] line goes with it
+  await composer().getByRole("button", { name: "Stop" }).click();
+  await expect(composer().getByRole("button", { name: "Stop" })).toHaveCount(0);
+});
+
 test("a waiting message goes back to the box with Cancel, and nothing is sent", async () => {
   await start("claude", { FAKE_INIT_DELAY_MS: "2500" }, false);
   await box().fill("not yet");

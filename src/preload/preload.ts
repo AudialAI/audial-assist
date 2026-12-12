@@ -68,6 +68,8 @@ const api: AudialApi = {
   onChatReset: listen(CH.chatReset),
   chatSend: (t, f) => invoke(CH.chatSend, t, f),
   chatInterrupt: () => invoke(CH.chatInterrupt),
+  chatUnqueue: (id) => invoke(CH.chatUnqueue, id),
+  chatUnqueueAll: () => invoke(CH.chatUnqueueAll),
   chatAnswer: (id, d) => invoke(CH.chatAnswer, id, d),
   chatModels: () => invoke(CH.chatModels),
   chatSetModel: (id) => invoke(CH.chatSetModel, id),
