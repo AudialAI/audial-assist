@@ -4,8 +4,10 @@ import { memo, useEffect, useMemo, useState } from "react";
 import type { ChatPart } from "../../shared/chat";
 import { replyFiles, type FileKind, type ReplyFile } from "../../shared/files";
 import { KEYS } from "../keys";
+import { Icon } from "../icons/Icon";
+import type { IconName } from "../icons/paths";
 
-const ICON: Record<FileKind, string> = { preset: "🎛", audio: "♪", midi: "🎹" };
+const ICON: Record<FileKind, IconName> = { preset: "sliders", audio: "music", midi: "piano" };
 const base = (p: string) => p.split(/[\\/]/).pop() || p;
 
 export const ReplyFiles = memo(function ReplyFiles({ parts }: { parts: ChatPart[] }) {
@@ -29,7 +31,7 @@ export const ReplyFiles = memo(function ReplyFiles({ parts }: { parts: ChatPart[
           title={`${f.path}\nDrag it onto a plug-in's window or into Live. Click to show it in ${KEYS.files}.`}
           onDragStart={(e) => { e.preventDefault(); window.audial.dragFile(f.path); }}
           onClick={() => void window.audial.revealFile(f.path)}>
-          <span aria-hidden>{ICON[f.kind]}</span> <span className="file-name">{base(f.path)}</span>
+          <Icon name={ICON[f.kind]} size={14} /> <span className="file-name">{base(f.path)}</span>
         </button>
       ))}
     </div>

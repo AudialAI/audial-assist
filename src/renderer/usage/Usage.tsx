@@ -34,8 +34,8 @@ export function UsageChoiceStep({ onChosen }: { onChosen: (v: TelemetryView) => 
       <h2 id="usage-title">Share usage data?</h2>
       <p data-testid="usage-line">{USAGE_LINE}</p>
       <div className="row usage-buttons">
-        <button disabled={busy} onClick={() => void choose("share")}>Share usage data</button>
-        <button disabled={busy} onClick={() => void choose("none")}>Don't share</button>
+        <button className="btn-quiet" disabled={busy} onClick={() => void choose("share")}>Share usage data</button>
+        <button className="btn-quiet" disabled={busy} onClick={() => void choose("none")}>Don't share</button>
       </div>
       <p className="muted small">Nothing is sent unless you choose Share. You can change it at any time in Settings, and
         see everything that was sent.</p>
@@ -66,7 +66,7 @@ export function UsageSettings() {
           <Details />
         </>
       ) : <p className="muted small">{view.off}</p>}
-      <button onClick={() => setShowing(true)}>Show what's shared</button>
+      <button className="btn-quiet" onClick={() => setShowing(true)}>Show what's shared</button>
       {showing && <SharedLog installId={view.installId} onClose={() => setShowing(false)} />}
     </>
   );

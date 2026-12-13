@@ -4,6 +4,7 @@ import { playClock, playProgress } from "../../shared/playback";
 import type { Card, LiveState, Turn } from "../../shared/types";
 import { AGENT_NAMES } from "../../shared/types";
 import { KEYS } from "../keys";
+import { Icon } from "../icons/Icon";
 
 
 /** While a tool plays the song: what it plays, how far along, and a warning to leave the transport alone. */
@@ -26,7 +27,7 @@ function short(s: string, n = 140): string {
 }
 
 function CardView({ c, live, playingNow }: { c: Card; live: LiveState; playingNow: boolean }) {
-  const icon = c.status === "running" ? "…" : c.status === "ok" ? "✓" : "✕";
+  const icon = c.status === "running" ? <span className="spinner" /> : <Icon name={c.status === "ok" ? "check" : "x"} size={14} />;
   return (
     <div className={`card ${c.status} ${c.kind}`} data-testid="card">
       <div className="card-head">
@@ -38,7 +39,7 @@ function CardView({ c, live, playingNow }: { c: Card; live: LiveState; playingNo
       {c.plays && c.status === "running" && <Playing c={c} live={live} />}
       {playingNow && (
         <div className="small playing-now" data-testid="playing-now">
-          <span>▶ Live is playing</span>
+          <span><Icon name="play" size={12} /> Live is playing</span>
           <button className="link" onClick={() => void window.audial.liveStop()}>Stop</button>
         </div>
       )}
@@ -74,7 +75,7 @@ export function Cards({ turns, undoableId, live }: { turns: Turn[]; undoableId: 
               <span className="muted small">{AGENT_NAMES[t.agent]} · {t.endedAt ? new Date(t.endedAt).toLocaleTimeString() : "working…"}</span>
               {t.undone && <span className="muted small">undone</span>}
               {t.split && <span className="muted small" title="The assistant paused long enough for Live to close its undo step">no single undo: use Live's {KEYS.liveUndo}</span>}
-              {undoableId === t.id && <button disabled={busy} onClick={() => void undo()}>Undo this turn</button>}
+              {undoableId === t.id && <button className="btn-quiet" disabled={busy} onClick={() => void undo()}>Undo this turn</button>}
             </div>
             {shown.map((c) => <CardView key={c.id} c={c} live={live} playingNow={c.id === starter} />)}
             {reads > 0 && <div className="muted small">{reads} read{reads === 1 ? "" : "s"} of the set</div>}

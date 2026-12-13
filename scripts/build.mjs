@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const out = path.join(root, "dist");
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
-const common = { bundle: true, sourcemap: "linked", logLevel: "warning", define: { __APP_VERSION__: JSON.stringify(pkg.version) } };
+const common = { bundle: true, sourcemap: "linked", logLevel: "warning", define: { __APP_VERSION__: JSON.stringify(pkg.version), __STAGED_BUILD__: JSON.stringify(process.env.STAGED_BUILD === "1") } };
 
 fs.rmSync(out, { recursive: true, force: true });
 await Promise.all([

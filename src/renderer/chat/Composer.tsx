@@ -9,6 +9,7 @@ import { ChoiceButton } from "../session/ChoiceButton";
 import type { ChatModel, ChatState } from "../../shared/chat";
 import type { AudialStatus, Speed } from "../../shared/types";
 import { FILE_ICON, fileName } from "./Message";
+import { Icon } from "../icons/Icon";
 
 const MAX_HEIGHT = 220;
 
@@ -72,7 +73,7 @@ function ModelMenu({ model, agentName, disabled }: { model: string | null; agent
         title="The model the assistant uses, and how long it thinks" disabled={disabled} onClick={toggle}>
         {name && <span className="model-name">{name}</span>}
         {speedLabel && <span className="model-speed">{name ? "· " : ""}{speedLabel}</span>}
-        <span aria-hidden>▾</span>
+        <Icon name="chevronDown" size={14} />
       </button>
       {open && (
         <div className="model-pop">
@@ -214,9 +215,9 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
                     if (e.key === "Backspace" || e.key === "Delete") { e.preventDefault(); if (!e.repeat) removeChip(f.path, "chip"); }
                     else if (e.key === "Escape") { e.preventDefault(); inputRef.current?.focus(); }
                   }}>
-                  <span aria-hidden>{FILE_ICON[f.kind]}</span> <span className="file-name">{fileName(f.path)}</span>
+                  <Icon name={FILE_ICON[f.kind]} size={14} /> <span className="file-name">{fileName(f.path)}</span>
                   <button className="chip-x" aria-label={`Remove ${fileName(f.path)}`} title="Remove" tabIndex={-1}
-                    onClick={() => removeChip(f.path, "box")}>×</button>
+                    onClick={() => removeChip(f.path, "box")}><Icon name="x" size={12} /></button>
                 </span>
               ))}
             </div>
@@ -225,13 +226,13 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
                 {actions.map((a) => {
                   const lock = a.audial && !audial.signedIn;
                   if (a.choices && !lock) {
-                    return <ChoiceButton key={a.id} label={a.label} choices={a.choices} className="action" title={a.prompt}
+                    return <ChoiceButton key={a.id} label={a.label} choices={a.choices} className="btn-quiet action" title={a.prompt}
                       onPick={(p) => { setDraft(p); setFiles([]); }} />;
                   }
                   return (
-                    <button key={a.id} className="action" title={lock ? "Needs an Audial sign-in" : a.prompt}
+                    <button key={a.id} className="btn-quiet action" title={lock ? "Needs an Audial sign-in" : a.prompt}
                       onClick={() => { if (lock) signIn(); else { setDraft(a.prompt); setFiles([]); } }}>
-                      {lock ? "🔒 " : ""}{a.label}
+                      {lock && <Icon name="lock" size={13} title="Needs an Audial sign-in" />}{a.label}
                     </button>
                   );
                 })}
@@ -245,24 +246,19 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
             : liveConnected ? `Starting ${agentName}…` : "Waiting for Ableton Live…"}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} />
         <div className="composer-row">
-          <button className="icon-btn" aria-label="Add files" title="Add files" onClick={pick}>
-            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden focusable="false">
-              <path d="M20.5 11.5 12 20a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"
-                fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+          <button className="btn-square" aria-label="Add files" title="Add files" onClick={pick}>
+            <Icon name="paperclip" size={18} />
           </button>
           <span className="spacer" />
           {state.working && (
-            <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={interrupt}>
-              <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden focusable="false"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" /></svg>
+            <button className="btn-square send" aria-label="Stop" title="Stop (Esc)" onClick={interrupt}>
+              <Icon name="square" size={14} />
             </button>
           )}
           {(!state.working || canSend) && (
-            <button className="send" aria-label="Send" disabled={!canSend} onClick={() => void submit()}
+            <button className="btn-square send" aria-label="Send" disabled={!canSend} onClick={() => void submit()}
               title={state.working ? "Queue (Enter)" : "Send (Enter)"}>
-              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden focusable="false">
-                <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
+              <Icon name="arrowUp" size={18} />
             </button>
           )}
         </div>

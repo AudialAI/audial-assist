@@ -37,7 +37,8 @@ import { reportProblem } from "./report";
 import { AgentRunner } from "./runner";
 import { peekWorkspace, recordFilePath, setIdentityAction } from "./workspace";
 import { alignCandidates, coalesced } from "./live/align";
-import { loadSettings, saveSettings } from "./settings";
+import { loadSettings, mergeSettings, saveSettings } from "./settings";
+import { applyAppearance } from "./appearance";
 import { loginShellEnv, resetShellEnvCache } from "./shellenv";
 import { nodePtyFactory } from "./terminal/nodepty";
 import { Scrollback } from "./terminal/scrollback";
@@ -297,7 +298,7 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
 
   const handle = (ch: string, fn: (...a: any[]) => unknown) => ipcMain.handle(ch, (_e, ...a) => fn(...a));
   handle(CH.getSettings, () => settings);
-  handle(CH.saveSettings, (patch: Partial<Settings>) => { settings = { ...settings, ...patch }; saveSettings(settings); return settings; });
+  handle(CH.saveSettings, (patch: Partial<Settings>) => { settings = mergeSettings(settings, patch); saveSettings(settings); if (patch?.appearance) applyAppearance(settings.appearance); return settings; });
   handle(CH.detectAgents, async () => {
     if (installedSinceDetect) { installedSinceDetect = false; resetShellEnvCache(); envP = loginShellEnv(); }
     const found = await detectAgents(await envP);

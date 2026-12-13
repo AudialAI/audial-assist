@@ -44,6 +44,7 @@ usage data and never looks for updates.
 |---|---|
 | `npx tsc --noEmit` | types |
 | `npm test` | the unit tests, with fakes for Live, Audial's API, the terminal and each assistant's protocol (`test/fakes/`) |
+| `npm run check:design` | the window's look stays inside the rules: colours only from the `--c-*` tokens, no gradients or shadows, square corners (quiet buttons 6 px, dots round), no emoji or Lucide icons |
 | `npm run build && npx playwright test` | end-to-end: the real app in a hidden window, under a temporary home, against a fake Live, fake assistants, a fake Audial and a fake PostHog |
 | `npx vitest run test/integration` | the configuration the app writes for each assistant, read by the real `codex` and `opencode` (skipped when they aren't installed); nothing is sent to a model |
 | `AUDIAL_LIVE=1 npx vitest run test/live` | the Live connection against a real Live with the Audial control surface on. It changes the open set: use a new, unsaved one |

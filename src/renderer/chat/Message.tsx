@@ -11,9 +11,11 @@ import { plainError } from "./plain";
 import { stepRuns } from "./stepRuns";
 import { Steps } from "./Steps";
 import { ToolRow } from "./ToolRow";
+import { Icon } from "../icons/Icon";
+import type { IconName } from "../icons/paths";
 
 export const fileName = (p: string) => p.split(/[\\/]/).pop() || p;
-export const FILE_ICON: Record<Attached["kind"], string> = { audio: "♪", midi: "🎹", image: "🖼", folder: "📁", other: "📄" };
+export const FILE_ICON: Record<Attached["kind"], IconName> = { audio: "music", midi: "piano", image: "image", folder: "folder", other: "fileText" };
 
 /** Links never navigate the app's window: http(s) ones open in the browser, the rest do nothing. */
 function openLink(e: MouseEvent<HTMLElement>): void {
@@ -35,13 +37,13 @@ function Part({ part, onAnswer }: { part: ChatPart; onAnswer: (id: string, d: Ch
     case "thinking":
       return (
         <details className="thinking">
-          <summary>Thought</summary>
+          <summary><Icon name="chevronRight" size={14} />Thought</summary>
           <div className="thinking-text">{part.text}</div>
         </details>
       );
     case "tool": return <ToolRow part={part} />;
     case "permission": return <PermissionCard part={part} onAnswer={onAnswer} />;
-    case "error": return <div className="msg-error"><span aria-hidden>⚠</span> {plainError(part.text)}</div>;
+    case "error": return <div className="msg-error"><Icon name="alertTriangle" size={14} /> {plainError(part.text)}</div>;
     case "stopped": return <div className="msg-stopped">Stopped</div>;
   }
 }
@@ -56,7 +58,7 @@ export const Message = memo(function Message({ item, agentName, replying, onAnsw
           {item.files.length > 0 && (
             <div className="msg-files">
               {item.files.map((f) => (
-                <span className="file-chip" key={f.path} title={f.path}><span aria-hidden>{FILE_ICON[f.kind]}</span> <span className="file-name">{fileName(f.path)}</span></span>
+                <span className="file-chip" key={f.path} title={f.path}><Icon name={FILE_ICON[f.kind]} size={14} /> <span className="file-name">{fileName(f.path)}</span></span>
               ))}
             </div>
           )}

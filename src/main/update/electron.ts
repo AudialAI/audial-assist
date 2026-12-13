@@ -23,7 +23,7 @@ export interface UpdateHooks {
 
 export function setupUpdates(h: UpdateHooks): UpdateController {
   const log = new AppLog(path.join(paths().logs, "main.log"), { joins: true });
-  const feed = updateFeed(process.env, app.isPackaged);
+  const feed = updateFeed(process.env, app.isPackaged, typeof __STAGED_BUILD__ === "boolean" && __STAGED_BUILD__);
   let updater: (UpdaterLike & { quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void }) | null = null;
   if (feed.kind !== "off") {
     // Loaded only when there is a feed (a development run never loads it).

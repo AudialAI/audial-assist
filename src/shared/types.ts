@@ -63,8 +63,13 @@ export type Speed = "fast" | "thorough";
 export type StartupGate = { kind: "legacy-running" } | { kind: "carry-failed"; error: string } | null;
 export const SPEEDS: Speed[] = ["fast", "thorough"];
 
+export type Appearance = "system" | "light" | "dark";
+export const APPEARANCES: Appearance[] = ["system", "light", "dark"];
+
 export interface Settings {
   agent: AgentId | null; freedom: Freedom; openWithLive: boolean; onboarded: boolean; chatStyle: ChatStyle; speed: Speed;
+  /** The colour theme: follow the computer's light/dark setting, or always one of them. */
+  appearance: Appearance;
 }
 
 export interface AudialStatus { signedIn: boolean; email?: string; subscribed?: boolean; remaining?: number | null; error?: string }

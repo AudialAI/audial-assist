@@ -76,19 +76,22 @@ test("the header stays one line: long set, track and clip names are cut short an
   }
 });
 
-test("the window uses audialmusic.ai's colours and type", async () => {
+test("the window uses audialmusic.ai's colour tokens and type", async () => {
+  // Playwright pins the page to light, so these are the light tokens; the dark ones are pinned in appearance.spec.ts.
   const look = await w.evaluate(() => {
     const css = (sel: string, prop: string) => getComputedStyle(document.querySelector(sel)!).getPropertyValue(prop).trim();
     return { bg: css("body", "background-color"), text: css("body", "color"), font: css("body", "font-family"),
-      panel: css(".strip", "background-color"), accent: css(":root", "--accent"), primary: css(":root", "--accent-strong") };
+      canvas: css(":root", "--c-canvas"), brand: css(":root", "--c-brand-green-deep"), solid: css(":root", "--c-solid") };
   });
-  expect(look.bg).toBe("rgb(13, 17, 23)"); // the site's dark background, #0d1117
-  expect(look.text).toBe("rgb(226, 232, 240)"); // slate-200
-  expect(look.font.split(",")[0].replace(/"/g, "")).toBe("Inter"); // the site's font stack: Inter, then the system font
+  expect(look.bg).toBe("rgb(255, 255, 255)");
+  expect(look.text).toBe("rgb(17, 17, 17)");
+  expect(look.canvas).toBe("#FFFFFF");
+  expect(look.brand).toBe("#1B7A43"); // green text on a light ground is always the deep green
+  expect(look.solid).toBe("#1E1E1E");
+  expect(look.font.split(",")[0].replace(/"/g, "")).toBe("Audial Sans");
   expect(look.font).toContain("system-ui");
-  expect(look.accent).toBe("#818cf8"); // the site's indigo, as its links in dark mode
-  expect(look.primary).toBe("#4f46e5"); // the site's primary buttons
-  expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor())).toBe("#0D1117");
+  const win = await app.evaluate(({ BrowserWindow, nativeTheme }) => ({ bg: BrowserWindow.getAllWindows()[0].getBackgroundColor(), dark: nativeTheme.shouldUseDarkColors }));
+  expect(win.bg).toBe(win.dark ? "#1D1D1D" : "#FFFFFF");
 });
 
 test("Help says plainly that the user brings the AI, who bills it, and links each vendor's plans", async () => {
@@ -111,4 +114,25 @@ test("Help says plainly that the user brings the AI, who bills it, and links eac
     await expect.poll(opened).toContain(url + "\n");
   }
   expect(await w.url()).toMatch(/index\.html$/);
+});
+
+test("Audial Sans loads from the app itself, and the chrome and logo draw no emoji or gradients", async () => {
+  expect(await w.evaluate(async () => (await document.fonts.load('16px "Audial Sans"')).length)).toBeGreaterThan(0);
+  expect(await w.evaluate(async () => (await document.fonts.load('700 16px "Audial Sans"')).length)).toBeGreaterThan(0);
+  expect(await w.evaluate(() => document.fonts.check('16px "Audial Sans"'))).toBe(true);
+  const pictographs = () => w.evaluate(() => {
+    const out: string[] = [];
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) if (/\p{Extended_Pictographic}/u.test(n.textContent ?? "")) out.push(n.textContent!);
+    return out;
+  });
+  expect(await pictographs()).toEqual([]); // the session screen
+  const logo = await w.evaluate(() => ({ n: document.querySelectorAll(".logo").length, grad: document.querySelectorAll(".logo linearGradient, .logo radialGradient").length, fill: getComputedStyle(document.querySelector(".logo rect")!).fill }));
+  expect(logo.n).toBeGreaterThan(0);
+  expect(logo.grad).toBe(0);
+  expect(logo.fill).not.toContain("url(");
+  await strip().getByRole("button", { name: "Help" }).click();
+  await expect(w.getByRole("dialog", { name: "Help" })).toBeVisible();
+  expect(await pictographs()).toEqual([]); // a dialog
+  await w.keyboard.press("Escape");
 });

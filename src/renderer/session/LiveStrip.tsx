@@ -3,6 +3,7 @@ import { APP_NAME, siteLink } from "../../shared/brand";
 import type { LiveState } from "../../shared/types";
 import { Logo } from "../chat/Logo";
 import { KEYS } from "../keys";
+import { Icon } from "../icons/Icon";
 
 const num = (x: number) => String(Number(x.toFixed(2)));
 
@@ -13,12 +14,8 @@ function PanelToggle({ panel }: { panel: PanelControl }) {
   const n = panel.notices;
   const label = panel.open ? "Hide side panel" : n > 0 ? `Show side panel (${n} notice${n === 1 ? "" : "s"})` : "Show side panel";
   return (
-    <button className="panel-toggle" aria-label={label} title={label} aria-expanded={panel.open} aria-controls="side-panel" onClick={panel.toggle}>
-      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden focusable="false">
-        <rect x="1.5" y="2.5" width="13" height="11" rx="2" fill="none" stroke="currentColor" />
-        <path d="M10 2.5v11" stroke="currentColor" />
-        {panel.open && <rect x="10" y="3" width="4" height="10" rx="1.2" fill="currentColor" opacity=".55" />}
-      </svg>
+    <button className="btn-square panel-toggle" aria-label={label} title={label} aria-expanded={panel.open} aria-controls="side-panel" onClick={panel.toggle}>
+      <Icon name="panel" size={16} />
       {!panel.open && n > 0 && <span className="dot" aria-hidden />}
     </button>
   );
@@ -48,12 +45,12 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
         <div className="strip-row">
           <Brand />
           <div className="strip-info">
-            <span>● Live isn't connected</span>
-            <button onClick={() => setFix(!fix)}>Fix</button>
+            <span><span className="status-dot bad" aria-hidden /> Live isn't connected</span>
+            <button className="btn-quiet" onClick={() => setFix(!fix)}>Fix</button>
           </div>
-          <button onClick={onSwitch}>Switch AI</button>
-          <button onClick={onSettings}>Settings</button>
-          <button onClick={onHelp}>Help</button>
+          <button className="btn-quiet" onClick={onSwitch}>Switch AI</button>
+          <button className="btn-quiet" onClick={onSettings}>Settings</button>
+          <button className="btn-quiet" onClick={onHelp}>Help</button>
           <PanelToggle panel={panel} />
         </div>
         {fix && (
@@ -76,15 +73,15 @@ export function LiveStrip({ live, nudgeSave, panel, onNewChat, onSwitch, onHelp,
         <Brand />
         <div className="strip-info">
           <Name className="set" testId="strip-set" text={setName} bold />
-          {typeof live.tempo === "number" && <span className="fixed">{num(live.tempo)} BPM</span>}
-          <span className="fixed">{live.playing ? "▶ playing" : "■ stopped"}</span>
+          {typeof live.tempo === "number" && <span>{num(live.tempo)} BPM</span>}
+          <span><Icon name={live.playing ? "play" : "square"} size={12} /> {live.playing ? "playing" : "stopped"}</span>
           {t && <Name testId="strip-track" text={`track: ${t.name}`} />}
           {c && <Name testId="strip-clip" text={`clip: ${c.name || "(unnamed)"}`} />}
         </div>
-        <button onClick={onNewChat}>New chat</button>
-        <button onClick={onSwitch}>Switch AI</button>
-        <button onClick={onSettings}>Settings</button>
-        <button onClick={onHelp}>Help</button>
+        <button className="btn-quiet" onClick={onNewChat}>New chat</button>
+        <button className="btn-quiet" onClick={onSwitch}>Switch AI</button>
+        <button className="btn-quiet" onClick={onSettings}>Settings</button>
+        <button className="btn-quiet" onClick={onHelp}>Help</button>
         <PanelToggle panel={panel} />
       </div>
       {nudgeSave && <div className="nudge">Save your set in Live ({KEYS.liveSave}) to keep this chat with it.</div>}

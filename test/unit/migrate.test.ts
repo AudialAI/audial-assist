@@ -47,7 +47,7 @@ test.skipIf(WIN)("an earlier install's settings, sets' chats, Live session and l
   const r = carryOver();
   expect(r?.copied.sort()).toEqual(["agents", "live-session", "logs", "settings.json"]);
   const p = paths();
-  expect(loadSettings()).toEqual(OLD_SETTINGS);
+  expect(loadSettings()).toEqual({ ...OLD_SETTINGS, appearance: "system" });
   expect(JSON.parse(fs.readFileSync(path.join(p.agentConfig, "abc123", "state.json"), "utf8"))).toEqual(STATE);
   const chat = path.join(p.agentConfig, "abc123", "chat-claude.json");
   expect(fs.readFileSync(chat, "utf8")).toContain("hello");
@@ -136,7 +136,7 @@ test.skipIf(WIN)("a marker that can't be written is reported as that, with the d
   const r = carryOver();
   expect(r?.error).toBeUndefined();
   expect(r?.recorded).toBe(false);
-  expect(loadSettings()).toEqual(OLD_SETTINGS);
+  expect(loadSettings()).toEqual({ ...OLD_SETTINGS, appearance: "system" });
   fs.rmdirSync(path.join(paths().appData, CARRY_MARKER));
   const again = carryOver();
   expect(again).toEqual({ copied: [], recorded: true });

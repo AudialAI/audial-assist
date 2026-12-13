@@ -36,7 +36,8 @@ test("no Audial plan and no free runs: a See plans card after the turn; quick Au
 
     fs.unlinkSync(path.join(home, ".audial", "credentials.json"));
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].reload());
-    await expect(w.getByRole("button", { name: "🔒 Split stems" })).toBeVisible();
+    await expect(w.getByRole("button", { name: "Split stems" })).toBeVisible();
+    await expect(w.getByRole("button", { name: "Split stems" }).locator(".icon-lock")).toBeVisible();
     await expect(w.getByRole("button", { name: "Export" })).toBeVisible();
   } finally {
     await app.close();
@@ -65,7 +66,7 @@ test("signing in to Audial from the session shows the code to check, and can ope
     await expect(code).toContainText("ABCD-EFGH");
     await code.getByRole("button", { name: "Open the page again" }).click();
     await expect.poll(() => fs.readFileSync(path.join(home, "opened-urls.txt"), "utf8").split("\n").filter((l) => l.includes("/device?code=ABCD-EFGH")).length).toBe(2);
-    await expect(w.getByText("Signed in as maya@example.com · Audial plan active ✓")).toBeVisible({ timeout: 10_000 });
+    await expect(w.getByText("Signed in as maya@example.com · Audial plan active")).toBeVisible({ timeout: 10_000 });
     await expect(code).toHaveCount(0);
     expect(api.requests.filter((r) => r.url === "/api/auth/device/code")).toHaveLength(1);
   } finally {

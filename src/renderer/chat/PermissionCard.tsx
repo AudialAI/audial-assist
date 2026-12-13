@@ -2,6 +2,7 @@
 // restarts. Once answered (or expired, after Stop), the card says what happened.
 import { memo, useState } from "react";
 import type { ChatDecision, ChatPart, PermissionStatus } from "../../shared/chat";
+import { Icon } from "../icons/Icon";
 import { plain } from "./plain";
 
 type Permission = Extract<ChatPart, { kind: "permission" }>;
@@ -25,9 +26,9 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
     );
   }
   return (
-    <div className="perm pending" data-testid="permission" role="group" aria-label={`The assistant asks: ${what}`}>
+    <div className="perm" data-testid="permission" role="group" aria-label={`The assistant asks: ${what}`}>
       <div className="perm-head">
-        <span className="perm-icon" aria-hidden>?</span>
+        <span className="perm-icon" aria-hidden><Icon name="helpCircle" size={16} /></span>
         <div className="perm-text">
           <span className="perm-ask">The assistant asks to</span>
           <b className="perm-what">{what}</b>
@@ -35,10 +36,10 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
       </div>
       {detail && <pre className="perm-detail">{detail}</pre>}
       <div className="perm-actions">
-        <button className="primary" disabled={sent} onClick={() => answer("once")}>Allow once</button>
-        {part.canAlways && <button disabled={sent} onClick={() => answer("always")}
+        <button className="btn-run" disabled={sent} onClick={() => answer("once")}>Allow once</button>
+        {part.canAlways && <button className="btn-quiet" disabled={sent} onClick={() => answer("always")}
           title="Don't ask again for this until the assistant restarts">Always allow</button>}
-        <button className="deny" disabled={sent} onClick={() => answer("deny")}>Deny</button>
+        <button className="btn-quiet" disabled={sent} onClick={() => answer("deny")}>Deny</button>
       </div>
     </div>
   );

@@ -36,11 +36,11 @@ export function UpdateBanner() {
   if (!s || (s.state !== "ready" && s.state !== "restarting")) return null;
   if (s.state === "ready" && !s.waiting && hidden === s.version) return null;
   return (
-    <div className="update-banner" role="status" aria-label="Update">
+    <div className={`update-banner${s.state === "ready" && s.waiting ? " waiting" : ""}`} role="status" aria-label="Update">
       {s.state === "restarting" ? <span>Restarting into {APP_NAME} {s.version}…</span>
         : s.waiting ? <span>{APP_NAME} {s.version} installs as soon as the assistant's reply ends.</span>
           : <span>{APP_NAME} {s.version} is ready. Restart to update; your chat stays.</span>}
-      {s.state === "ready" && !s.waiting && <button className="primary" onClick={() => void window.audialUpdates.restart()}>Restart now</button>}
+      {s.state === "ready" && !s.waiting && <button className="btn-run" onClick={() => void window.audialUpdates.restart()}>Restart now</button>}
       {s.state === "ready" && (
         <button className="link" onClick={() => { setHidden(s.version); void window.audialUpdates.later(); }}>
           {s.waiting ? "Not now" : "Later"}
@@ -61,9 +61,9 @@ export function UpdateSettings() {
       <h4>Updates</h4>
       <p className="small" data-testid="app-version">{APP_NAME} {__APP_VERSION__}</p>
       {s?.state !== "off" && (
-        <button disabled={busy} onClick={async () => { setAsked(true); setS(await window.audialUpdates.check()); }}>Check for updates</button>
+        <button className="btn-quiet" disabled={busy} onClick={async () => { setAsked(true); setS(await window.audialUpdates.check()); }}>Check for updates</button>
       )}
-      {s?.state === "ready" && !s.waiting && <button className="primary" onClick={() => void window.audialUpdates.restart()}>Restart to update</button>}
+      {s?.state === "ready" && !s.waiting && <button className="btn-run" onClick={() => void window.audialUpdates.restart()}>Restart to update</button>}
       {line && (asked || s?.state !== "idle") && <p className="small muted" data-testid="update-status">{line}</p>}
     </>
   );

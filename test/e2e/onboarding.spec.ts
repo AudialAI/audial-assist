@@ -19,6 +19,7 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     const w = await app.firstWindow();
     await expect(w.getByRole("heading", { name: "Audial Assist" })).toBeVisible();
     await expect(w.getByText("The AI assistant for your DAW (Ableton Live today)")).toBeVisible();
+    expect(await w.evaluate(() => /\p{Extended_Pictographic}/u.test(document.body.innerText))).toBe(false); // icons are drawn, not emoji
     await w.getByRole("button", { name: "Get started" }).click();
     await expect(w.getByRole("heading", { name: "Choose your AI" })).toBeVisible();
     // Before the AI is chosen: the user brings it, and its provider (not Audial) bills it.
@@ -66,7 +67,7 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     api.pendingPolls = 4; // ~4 s in the browser: the app shows the code the approval page asks you to check
     await w.getByRole("button", { name: "Sign in to Audial" }).click();
     await expect(w.getByTestId("audial-code")).toContainText("ABCD-EFGH");
-    await expect(w.getByText("Signed in as maya@example.com · Audial plan active ✓")).toBeVisible();
+    await expect(w.getByText("Signed in as maya@example.com · Audial plan active")).toBeVisible();
     await expect(w.getByTestId("audial-code")).toHaveCount(0);
     expect(fs.readFileSync(path.join(home, "opened-urls.txt"), "utf8")).toContain("/device?code=ABCD-EFGH");
     await w.getByRole("button", { name: "Continue" }).click();
@@ -86,7 +87,7 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     expect(fs.existsSync(path.join(home, "Music", "Audial for Live"))).toBe(false); // a fresh install: the new names only
     expect(start.env.AUDIAL_APP_SOCKET).toBe(hubPath(home));
     const settings = JSON.parse(fs.readFileSync(path.join(appDir(home), "settings.json"), "utf8"));
-    expect(settings).toEqual({ agent: "claude", freedom: "free", openWithLive: true, onboarded: true, chatStyle: "chat", speed: "fast" });
+    expect(settings).toEqual({ agent: "claude", freedom: "free", openWithLive: true, onboarded: true, chatStyle: "chat", speed: "fast", appearance: "system" });
     await expect(w.getByTestId("composer")).toBeVisible();
     expect(fs.readFileSync(f.uvLog, "utf8")).toContain("audial-live install");
   } finally {

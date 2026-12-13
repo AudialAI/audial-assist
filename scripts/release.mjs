@@ -64,6 +64,8 @@ if (flag("--publish")) {
 // ---- preconditions
 step(`Audial Assist ${version}`);
 if (process.platform !== "darwin") fail("run this on the Mac (it signs and notarizes the Mac apps)");
+// A design preview build (STAGED_BUILD=1) never checks for updates: shipped to users, it would strand them on that version.
+if (process.env.STAGED_BUILD) fail("STAGED_BUILD is set: a release must check for updates");
 const dirty = sh("git", ["status", "--porcelain", "--untracked-files=no"]);
 if (dirty) fail(`the working tree has changes:\n${dirty}`);
 const commit = sh("git", ["rev-parse", "HEAD"]);
@@ -95,6 +97,10 @@ if (!flag("--skip-mac")) {
   step("Mac apps: build, sign, notarize (electron-builder)");
   run("node", ["scripts/fetch-uv.mjs"]);
   run("npm", ["run", "build"]);
+  // The built app must be the one that checks for updates (the compile-time staged flag is false).
+  if (!/updateFeed\(process\.env, \w+\.app\.isPackaged, false\)/.test(fs.readFileSync(path.join(root, "dist", "main.js"), "utf8"))) {
+    fail("dist/main.js is not the updating build (updateFeed(…, false) is missing): is this a staged build?");
+  }
   fs.rmSync(path.join(root, "dist-app"), { recursive: true, force: true });
   const env = { ...process.env, CSC_NAME: IDENTITY.replace(/^Developer ID Application: /, "") };
   if (!flag("--no-notarize")) env.APPLE_KEYCHAIN_PROFILE = NOTARY_PROFILE;

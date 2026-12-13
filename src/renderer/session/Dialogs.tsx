@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { APP_NAME, CONTACT } from "../../shared/brand";
-import type { AgentId, AgentInfo, AudialStatus, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
+import type { AgentId, AgentInfo, AudialStatus, Appearance, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
 import { AGENT_NAMES } from "../../shared/types";
 import { YouBringTheAi } from "../onboarding/byoAi";
 import { UsageSettings } from "../usage/Usage";
@@ -20,8 +20,8 @@ export function NewChat({ agent, onClose }: { agent: AgentId | null; onClose: ()
         What it changed in Live stays.
       </p>
       <div className="row">
-        <button onClick={onClose}>Cancel</button>
-        <button className="primary" autoFocus onClick={() => { onClose(); void window.audial.newChat(); }}>Start a new chat</button>
+        <button className="btn-quiet" onClick={onClose}>Cancel</button>
+        <button className="btn-run" autoFocus onClick={() => { onClose(); void window.audial.newChat(); }}>Start a new chat</button>
       </div>
     </div>
   );
@@ -37,7 +37,7 @@ export function SwitchAgent({ current, onClose }: { current: AgentId | null; onC
       {(["claude", "codex", "opencode"] as AgentId[]).map((id) => {
         const a = agents?.find((x) => x.id === id);
         return (
-          <button key={id} disabled={!a?.path || id === current}
+          <button key={id} className="btn-quiet" disabled={!a?.path || id === current}
             onClick={async () => { await window.audial.switchAgent(id); onClose(); }}>
             {AGENT_NAMES[id]}{id === current ? " (running)" : a ? (a.path ? "" : " (not installed)") : "…"}
           </button>
@@ -96,7 +96,7 @@ function ReportProblem() {
         an email to Audial for you to send. It never holds what you typed, or set, track or file names, and the app
         sends nothing itself.
       </p>
-      <button disabled={busy} onClick={() => void report()}>Report a problem</button>
+      <button className="btn-quiet" disabled={busy} onClick={() => void report()}>Report a problem</button>
       {done && (
         <div role="status" className="small">
           {r ? <>
@@ -109,6 +109,7 @@ function ReportProblem() {
   );
 }
 
+const APPEARANCE_CHOICES: [Appearance, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 const STYLES: [ChatStyle, string][] = [["chat", "Chat (recommended)"], ["terminal", "Terminal"]];
 
 export function SettingsDialog({ onClose }: { onClose: () => void }) {
@@ -138,17 +139,25 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </label>
       ))}
       {(s.freedom !== start?.freedom || s.chatStyle !== start?.chatStyle) && (
-        <button className="primary" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
+        <button className="btn-run" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
       )}
       <label className="check">
         <input type="checkbox" checked={s.openWithLive} onChange={(e) => { const on = e.target.checked; setS({ ...s, openWithLive: on }); void window.audial.setOpenWithLive(on); }} />
         Open {APP_NAME} when Live starts
       </label>
+      <h4>Appearance</h4>
+      <div className="radios" role="radiogroup" aria-label="Appearance">
+        {APPEARANCE_CHOICES.map(([a, label]) => (
+          <label key={a} className="radio">
+            <input type="radio" name="appearance-setting" checked={s.appearance === a} onChange={() => void save({ appearance: a })} /> {label}
+          </label>
+        ))}
+      </div>
       <h4>Audial</h4>
       {audial && <p className="small">{audialLine(audial)}</p>}
       {audial?.signedIn
-        ? <button onClick={async () => setAudial(await window.audial.audialSignOut())}>Sign this computer out of Audial</button>
-        : <button onClick={async () => setAudial(await window.audial.audialSignIn())}>Sign in to Audial</button>}
+        ? <button className="btn-quiet" onClick={async () => setAudial(await window.audial.audialSignOut())}>Sign this computer out of Audial</button>
+        : <button className="btn-quiet" onClick={async () => setAudial(await window.audial.audialSignIn())}>Sign in to Audial</button>}
       <AudialCode />
       <UsageSettings />
       <UpdateSettings />

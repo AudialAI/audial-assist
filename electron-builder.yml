@@ -21,6 +21,11 @@ extraResources:
     to: tools.json
   - from: resources/opencode-plugin.js
     to: opencode-plugin.js
+  # The font's licence and the notice that names it ship with the app (SIL OFL 1.1, section 2).
+  - from: resources/fonts/audial-sans/OFL.txt
+    to: fonts/audial-sans/OFL.txt
+  - from: NOTICE
+    to: NOTICE
 # Updates: electron-updater reads GitHub Releases of the public releases repo, where the downloads live (every
 # installed copy looks there, so it stays the releases repo). electron-builder writes this into the app as
 # app-update.yml; scripts/release.mjs uploads the releases.

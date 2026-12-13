@@ -31,6 +31,7 @@ try them with free runs.
 - **A chat beside Live.** The app runs the real, unmodified command-line tool you chose and draws its replies as a
   chat, from that tool's own structured mode. Questions it asks ("may I run this command?") become *Allow* and *Deny*
   buttons. If you prefer, Settings shows the tool's own terminal instead.
+- **Light and dark.** The window follows your computer's appearance; Settings can pin it to Light or Dark.
 - **Works in your set.** 59 Live tools: tracks, clips and notes, devices and presets, the mixer, scenes, automation,
   the arrangement, audio and MIDI import and export, and lining MIDI up with the recording it was made from. Each
   call takes about 11 ms.
@@ -110,7 +111,8 @@ Tests:
 
 ```bash
 npx tsc --noEmit            # types
-npm test                    # unit tests
+npm test                    # unit tests (including the contrast floors of both themes)
+npm run check:design        # the look: tokens only, no gradients, shadows or stray radii
 npm run build && npx playwright test   # end-to-end tests: the real app, hidden, with a fake Live, fake assistants
                                        # and a fake Audial
 ```

@@ -181,5 +181,7 @@ test("the update feed: the release feed in the installed app, a test feed only u
   expect(updateFeed({ AUDIAL_UPDATE_FEED: "http://127.0.0.1:9/", AUDIAL_TEST_HOME: "/tmp/h" }, true)).toEqual({ kind: "url", url: "http://127.0.0.1:9/" });
   // Without a test home the variable is ignored: an installed app takes updates only from the release feed.
   expect(updateFeed({ AUDIAL_UPDATE_FEED: "http://evil.example/" }, true)).toEqual({ kind: "release" });
+  expect(updateFeed({}, true, true)).toMatchObject({ kind: "off" }); // a design preview build never updates
+  expect(updateFeed({}, true, false)).toEqual({ kind: "release" });
   expect(updateFeed({ AUDIAL_UPDATE_FEED: "file:///tmp/x", AUDIAL_TEST_HOME: "/tmp/h" }, true)).toMatchObject({ kind: "off" });
 });

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Choice } from "../../shared/attach";
 
-export function ChoiceButton({ label, choices, onPick, className, title, children }: {
+export function ChoiceButton({ label, choices, onPick, className = "btn-quiet", title, children }: {
   /** What the button says, and what the choices are for (their group's name). */
   label: string;
   choices: Choice[];
