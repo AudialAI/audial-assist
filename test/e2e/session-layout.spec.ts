@@ -110,11 +110,16 @@ test("terminal pane fits its container at every window height (no overflow, no p
   // The fit rounds to whole rows, so whether the last row spills out depends on the height: try them all, not one lucky one.
   const bad: string[] = [];
   for (let h = 700; h <= 730; h++) {
-    await app!.evaluate(({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0].setSize(860, height), h);
-    await expect.poll(() => w.evaluate(() => window.innerHeight)).toBeGreaterThan(h - 60);
-    await w.evaluate(() => new Promise((r) => setTimeout(r, 300))); // the terminal refits
-    const m = await w.evaluate(measure);
-    if (!m || m.canvasBottom > m.paneBottom + 0.5 || m.paneScroll > 0 || m.pageScroll > 0) bad.push(`${h}: ${JSON.stringify(m)}`);
+    const inner = await app!.evaluate(({ BrowserWindow }, height) => {
+      const win = BrowserWindow.getAllWindows()[0]; win.setSize(860, height); return win.getContentSize()[1];
+    }, h);
+    await expect.poll(() => w.evaluate(() => window.innerHeight)).toBe(inner); // the page has the new size
+    // The terminal refits on its own schedule (slower on Windows runners): judge the layout once it settles, so only
+    // an overflow that stays counts.
+    let m: ReturnType<typeof measure> = null;
+    const fits = () => !!m && m.canvasBottom <= m.paneBottom + 0.5 && m.paneScroll <= 0 && m.pageScroll <= 0;
+    await expect.poll(async () => { m = await w.evaluate(measure); return fits(); }, { timeout: 5_000 }).toBe(true).catch(() => {});
+    if (!fits()) bad.push(`${h}: ${JSON.stringify(m)}`);
   }
   expect(bad).toEqual([]);
 });
@@ -125,7 +130,8 @@ test("onboarding sign-in step: the terminal fits its pane", async () => {
   const fb = fakeBin(o);
   app = await launch(o, appEnv(o, fb, { FAKE_CLAUDE_LOGGED_OUT: "1" }));
   w = await app.firstWindow();
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(860, 760));
+  // The page area itself: on Windows a window's outer size also counts its resize borders.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(860, 760));
   await expect.poll(() => w.evaluate(() => window.innerWidth)).toBe(860);
   await w.getByRole("button", { name: "Get started" }).click();
   await w.getByRole("button", { name: /^Claude\b/ }).click();
