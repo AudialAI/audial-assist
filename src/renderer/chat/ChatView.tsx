@@ -1,8 +1,9 @@
 // The chat: a centred column of messages that follows the reply while the producer is at the bottom, and the message
 // box under it. An empty chat offers a few things to start with. ⌘. (Ctrl+. on Windows) stops a reply from anywhere in the window.
+// Messages sent while a reply runs wait at the end of the chat, marked Queued, until the assistant reads them.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { Attached } from "../../shared/attach";
-import type { ChatDecision, ChatItem } from "../../shared/chat";
+import { restoreDraft, type ChatDecision, type ChatItem, type QueuedMessage, type Restored } from "../../shared/chat";
 import { AGENT_NAMES, type AudialStatus } from "../../shared/types";
 import { QUICK, type Quick } from "../session/Actions";
 import type { Queued } from "../session/SessionView";
@@ -15,6 +16,28 @@ import { useChat } from "./useChat";
 import { modKey } from "../keys";
 
 const STICK_PX = 80;
+
+/** A message that hasn't reached the assistant yet: dimmed, with what happens next and Cancel (when it can be taken back). */
+function QueuedBubble({ text, files, note, onCancel }: { text: string; files: Attached[]; note: string; onCancel?: () => void }) {
+  return (
+    <div className="msg user queued" data-testid="queued">
+      <div className="bubble">
+        {files.length > 0 && (
+          <div className="msg-files">
+            {files.map((f) => (
+              <span className="file-chip" key={f.path} title={f.path}><span aria-hidden>{FILE_ICON[f.kind]}</span> <span className="file-name">{fileName(f.path)}</span></span>
+            ))}
+          </div>
+        )}
+        {text && <div className="msg-text">{text}</div>}
+      </div>
+      <div className="queued-note">
+        <span>{note}</span>
+        {onCancel && <button className="link" onClick={onCancel}>Cancel</button>}
+      </div>
+    </div>
+  );
+}
 const DRUM_LOOP: Quick = { label: "Drum loop", audial: false, prompt: "Make a 4-bar drum loop at 124 BPM" };
 
 export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files, setFiles, onFiles, queued, setQueued, setId }: {
@@ -33,7 +56,24 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
   /** The Live set open now (a waiting message remembers the set it was written for). */
   setId: string | null;
 }) {
-  const { state, agent, resets, send, interrupt, answer } = useChat();
+  // A message held while the assistant starts, taken back (Cancel, or refused), goes back to the box, before what's typed there now.
+  const giveBack = useCallback((q: { text: string; files: Attached[] }) => {
+    setDraft((d) => [q.text, d].filter(Boolean).join("\n"));
+    setFiles((cur) => [...q.files, ...cur.filter((c) => !q.files.some((x) => x.path === c.path))]);
+  }, [setDraft, setFiles]);
+  // Queued messages taken back unread: one block at the top of the box, in the order sent, even when they come back
+  // separately. The draft is read from a ref, so two that come back before the next render both count.
+  const draftNow = useRef(draft);
+  draftNow.current = draft;
+  const restored = useRef<Restored | null>(null);
+  const { state, agent, resets, send, interrupt, unqueue, answer } = useChat(useCallback((msgs: QueuedMessage[]) => {
+    const r = restoreDraft(draftNow.current, restored.current, msgs);
+    restored.current = r.restored;
+    draftNow.current = r.draft;
+    setDraft(r.draft);
+    const files = msgs.flatMap((q) => q.files).filter((f, i, all) => all.findIndex((g) => g.path === f.path) === i);
+    setFiles((cur) => [...files, ...cur.filter((c) => !files.some((x) => x.path === c.path))]);
+  }, [setDraft, setFiles]));
   const name = agent ? AGENT_NAMES[agent] : "the assistant";
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -102,10 +142,7 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
       ? { ...q, text: [q.text, text].filter(Boolean).join("\n\n"), files: [...q.files, ...f.filter((x) => !q.files.some((y) => y.path === x.path))] }
       : { text, files: f, setId }));
   }, [setQueued, setId]);
-  const giveBack = useCallback((q: Queued) => {
-    setDraft((d) => (d ? `${q.text}\n${d}` : q.text));
-    setFiles((cur) => [...q.files, ...cur.filter((c) => !q.files.some((x) => x.path === c.path))]);
-  }, [setDraft, setFiles]);
+
   useEffect(() => {
     if (!queued || !state.ready || state.working) return;
     const q = queued;
@@ -132,7 +169,7 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
   return (
     <div className="chatview">
       <div className="transcript" ref={scroller} onScroll={settle} data-testid="transcript">
-        {items.length === 0 && !waiting && !queued ? (
+        {items.length === 0 && !waiting && !queued && state.queued.length === 0 ? (
           <div className="chat-empty">
             <Logo size={44} />
             <h2>What are we making?</h2>
@@ -159,24 +196,11 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
             ))}
             {waiting && <Message key={waiting.id} item={waiting} agentName={name} onAnswer={answerNow} replying />}
             </ScrollSettle.Provider>
-            {queued && (
-              <div className="msg user queued" data-testid="queued">
-                <div className="bubble">
-                  {queued.files.length > 0 && (
-                    <div className="msg-files">
-                      {queued.files.map((f) => (
-                        <span className="file-chip" key={f.path} title={f.path}><span aria-hidden>{FILE_ICON[f.kind]}</span> <span className="file-name">{fileName(f.path)}</span></span>
-                      ))}
-                    </div>
-                  )}
-                  {queued.text && <div className="msg-text">{queued.text}</div>}
-                </div>
-                <div className="queued-note">
-                  <span>Sends when {name} is ready</span>
-                  <button className="link" onClick={cancelQueued}>Cancel</button>
-                </div>
-              </div>
-            )}
+            {state.queued.map((q) => (
+              <QueuedBubble key={q.id} text={q.text} files={q.files} onCancel={q.cancellable ? () => { unqueue(q.id); inputRef.current?.focus(); } : undefined}
+                note={q.step ? `Queued · ${name} reads it after its current step` : `Queued · sends when ${name} finishes`} />
+            ))}
+            {queued && <QueuedBubble text={queued.text} files={queued.files} note={`Sends when ${name} is ready`} onCancel={cancelQueued} />}
           </div>
         )}
         {!atBottom && items.length > 0 && (
@@ -191,7 +215,7 @@ export function ChatView({ liveConnected, audial, signIn, draft, setDraft, files
         )}
       </div>
       <Composer agentName={name} liveConnected={liveConnected} state={state} session={resets} draft={draft} setDraft={setDraft} files={files} setFiles={setFiles} onFiles={onFiles}
-        audial={audial} signIn={signIn} send={sendNow} queue={queue} interrupt={interrupt} inputRef={inputRef} />
+        audial={audial} signIn={signIn} send={sendNow} queue={queue} interrupt={interrupt} recall={() => unqueue()} inputRef={inputRef} />
     </div>
   );
 }

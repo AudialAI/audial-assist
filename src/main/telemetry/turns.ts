@@ -62,7 +62,11 @@ export class UsageTurns {
   /** Every chat event (the chat view). */
   chatEvent(e: ChatEvent): void {
     switch (e.type) {
+      case "ready": // a new assistant session: a turn the last one left open (a restart mid-reply) is gone
+        this.chatBegin = null;
+        return;
       case "user":
+        if (this.chatBegin !== null) return; // read mid-reply: part of the turn in progress
         this.chatBegin = this.now();
         this.chatErrored = false;
         this.tools.clear();

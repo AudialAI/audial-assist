@@ -1,6 +1,8 @@
 // A stand-in for `claude -p --input-format stream-json --output-format stream-json`: speaks its protocol on
 // pipes. The user's text picks the script: ask, mcp, agent, slow, crash, md (a
-// markdown reply), else a short reply.
+// markdown reply), else a short reply. Like Claude Code 2.1.339, a message that comes while a reply runs waits: it is
+// read after the reply's next tool result (or starts the next reply), echoed with isReplay under
+// --replay-user-messages, and cancel_async_message takes it back until then.
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 
@@ -28,6 +30,10 @@ export async function run(args) {
   if (stubborn) process.on("SIGTERM", () => {});
   setInterval(() => {}, 1 << 30); // like the real CLI, it stays up until it decides to exit
   let busy = 0, ending = false;
+  const replay = args.includes("--replay-user-messages");
+  /** Messages that came while a reply ran ({ uuid, message, text, images }), and what the reply has read of them. */
+  const queue = [];
+  const heard = [];
 
   // FAKE_MCP_FAILED: tool servers (comma-separated) that didn't start, as when uv can't reach the network.
   const failedServers = new Set((process.env.FAKE_MCP_FAILED ?? "").split(",").filter(Boolean));
@@ -87,9 +93,12 @@ export async function run(args) {
     send({ type: "assistant", message: { id, role: "assistant", content: [{ type: "tool_use", id: toolId, name, input }] }, ...ids() });
     return toolId;
   }
-  const toolResult = (toolId, content, isError = false) => send({
-    type: "user", message: { role: "user", content: [{ tool_use_id: toolId, type: "tool_result", content, is_error: isError }] }, ...ids(),
-  });
+  const echo = (q) => { if (replay) send({ type: "user", message: q.message, session_id: sessionId, parent_tool_use_id: null, uuid: q.uuid, isReplay: true }); };
+  const toolResult = (toolId, content, isError = false) => {
+    send({ type: "user", message: { role: "user", content: [{ tool_use_id: toolId, type: "tool_result", content, is_error: isError }] }, ...ids() });
+    if (parent) return; // a sub-agent's steps don't read the queue
+    for (const q of queue.splice(0)) { echo(q); heard.push(q.text); }
+  };
   const result = (subtype, extra = {}) => send({
     type: "result", subtype, is_error: subtype !== "success", result: "", terminal_reason: "completed", ...extra, session_id: sessionId,
   });
@@ -150,7 +159,7 @@ export async function run(args) {
         if (steps[2]) await new Promise((r) => setTimeout(r, 800));
         toolResult(id, String(i));
       }
-      await say(["All done."]);
+      await say(["All done.", ...heard.splice(0).map((h) => ` Noted: ${h}.`)]);
       return result("success");
     }
     // "files <path>": a reply naming that file (in code marks) and one that doesn't exist.
@@ -214,21 +223,37 @@ export async function run(args) {
         }
         else if (sub === "set_model") reply({ model: m.request.model === "sonnet" ? "claude-sonnet-5-5" : "claude-opus-5-5" });
         else if (sub === "apply_flag_settings") reply(undefined); // like 2.1.332: success with no payload
-        else if (sub === "interrupt") { reply({ still_queued: [] }); if (!stubborn) { onInterrupt?.(); onInterrupt = null; } }
+        else if (sub === "interrupt") { reply({ still_queued: queue.map((q) => q.uuid) }); if (!stubborn) { onInterrupt?.(); onInterrupt = null; } }
+        else if (sub === "cancel_async_message") {
+          const i = queue.findIndex((q) => q.uuid === m.request.message_uuid);
+          // FAKE_SLOW_CANCEL: the text of a message this fake is slow (1.5 s) to give back, as on a busy machine.
+          const slow = i >= 0 && process.env.FAKE_SLOW_CANCEL && queue[i].text === process.env.FAKE_SLOW_CANCEL;
+          if (i >= 0) queue.splice(i, 1);
+          const answer = () => reply({ cancelled: i >= 0, message_uuid: m.request.message_uuid });
+          if (slow) setTimeout(answer, 1500); else answer();
+        }
         else send({ type: "control_response", response: { subtype: "error", request_id: m.request_id, error: `Unsupported control request subtype: ${sub}` } });
         continue;
       }
       if (m.type === "user") {
         const c = m.message.content;
         const blocks = Array.isArray(c) ? c : [{ type: "text", text: c }];
-        const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join("").trim();
-        const images = blocks.filter((b) => b.type === "image").length;
-        send({ type: "system", subtype: "init", model: "claude-opus-5-5", session_id: sessionId, mcp_servers: mcpServers().map(({ name, status }) => ({ name, status })) });
-        busy++;
-        void turn(text, images).finally(() => { busy--; if (ending && busy === 0 && !stubborn) process.exit(0); });
+        const q = { uuid: m.uuid ?? null, message: m.message, text: blocks.filter((b) => b.type === "text").map((b) => b.text).join("").trim(),
+          images: blocks.filter((b) => b.type === "image").length };
+        if (busy) queue.push(q); else startTurn(q);
       }
     }
   });
+  function startTurn(q) {
+    echo(q);
+    send({ type: "system", subtype: "init", model: "claude-opus-5-5", session_id: sessionId, mcp_servers: mcpServers().map(({ name, status }) => ({ name, status })) });
+    busy++;
+    void turn(q.text, q.images).finally(() => {
+      busy--;
+      if (queue.length) startTurn(queue.shift()); // what came after the last step runs next
+      else if (ending && !stubborn) process.exit(0);
+    });
+  }
   // Like the real CLI: stdin closing ends the process after the turn in progress.
   process.stdin.on("end", () => { ending = true; if (busy === 0 && !stubborn) process.exit(0); });
 }

@@ -20,16 +20,26 @@ export type ChatPart =
   | { kind: "stopped"; id: string };
 
 export interface ChatItem { id: string; role: "user" | "assistant"; at: number; text: string; files: Attached[]; parts: ChatPart[] }
+/**
+ * A message sent while a reply runs, waiting for the assistant to read it (then it becomes a user item, same id).
+ * step: the assistant has it and reads it after its current step (Claude Code, Codex); otherwise the app sends it when
+ * the reply ends. cancellable: it can still be taken back (Codex can't give back one it has).
+ */
+export interface QueuedMessage { id: string; at: number; text: string; files: Attached[]; step: boolean; cancellable: boolean }
 /** exited: the assistant's process ended by itself (not stopped by the app); nothing can be sent until a restart. */
-export interface ChatState { items: ChatItem[]; working: boolean; ready: boolean; model: string | null; exited: boolean }
+export interface ChatState { items: ChatItem[]; working: boolean; ready: boolean; model: string | null; exited: boolean; queued: QueuedMessage[] }
 export interface ChatModel { id: string; label: string }
 /** images: absolute paths. */
 export interface ChatInput { text: string; images: string[] }
 
 export type ChatEvent =
   | { type: "ready"; model: string | null }
-  /** Only ChatSession emits this. */
+  /** Only ChatSession emits this. A queued message's id: the assistant read it, so it leaves the queue. */
   | { type: "user"; id: string; at: number; text: string; files: Attached[] }
+  /** Only ChatSession emits these: a message waiting (again with the same id: its step changed), and ones taken back
+   * (together, so the message box gets them back in order). */
+  | { type: "queued"; id: string; at: number; text: string; files: Attached[]; step: boolean; cancellable: boolean }
+  | { type: "unqueued"; ids: string[] }
   | { type: "text"; id: string; delta?: string; text?: string }
   | { type: "thinking"; id: string; delta?: string; text?: string }
   | { type: "tool"; id: string; name?: string; title?: string; detail?: string; status?: ToolStatus; output?: string }
@@ -45,7 +55,7 @@ export const MAX_OUTPUT = 4000;
 export const MAX_ITEMS = 300;
 
 export function emptyChat(): ChatState {
-  return { items: [], working: false, ready: false, model: null, exited: false };
+  return { items: [], working: false, ready: false, model: null, exited: false, queued: [] };
 }
 
 /** "mcp__audial-live__set_tempo" -> "Set tempo"; "analyzeAudio" -> "Analyze audio". */
@@ -93,10 +103,19 @@ function streamed(e: { delta?: string; text?: string }, old: string): string {
 export function applyChatEvent(s: ChatState, e: ChatEvent): ChatState {
   switch (e.type) {
     case "ready": return { ...s, ready: true, exited: false, model: e.model };
-    case "exited": return { ...s, ready: false, working: false, exited: true };
+    case "exited": return { ...s, ready: false, working: false, exited: true, queued: [] };
     case "model": return { ...s, model: e.model };
     case "user":
-      return { ...s, working: true, items: push(s.items, { id: e.id, role: "user", at: e.at, text: e.text, files: e.files, parts: [] }) };
+      return {
+        ...s, working: true, queued: s.queued.filter((q) => q.id !== e.id),
+        items: push(s.items, { id: e.id, role: "user", at: e.at, text: e.text, files: e.files, parts: [] }),
+      };
+    case "queued": {
+      const q: QueuedMessage = { id: e.id, at: e.at, text: e.text, files: e.files, step: e.step, cancellable: e.cancellable };
+      const i = s.queued.findIndex((x) => x.id === e.id);
+      return { ...s, queued: i < 0 ? [...s.queued, q] : s.queued.map((x, j) => (j === i ? q : x)) };
+    }
+    case "unqueued": return { ...s, queued: s.queued.filter((q) => !e.ids.includes(q.id)) };
     case "text":
     case "thinking": {
       const kind = e.type;
@@ -155,4 +174,48 @@ export function settledItems(items: ChatItem[]): ChatItem[] {
     parts: it.parts.map((p): ChatPart => p.kind === "tool" && p.status === "running" ? { ...p, status: "stopped" }
       : p.kind === "permission" && p.status === "pending" ? { ...p, status: "expired" } : p),
   }));
+}
+
+/**
+ * What the window knows of the queue, so that messages leaving it unread (Cancel, Stop, ↑, a closed chat) go back to
+ * the message box, in the order sent. It follows the events themselves: a render can skip the states between them.
+ */
+export class QueueWatch {
+  private known = new Map<string, QueuedMessage>();
+
+  /** A snapshot (the first, or a new session's): returns what was waiting before that this one doesn't have. */
+  snapshot(s: ChatState): QueuedMessage[] {
+    const gone = [...this.known.values()].filter((q) => !s.queued.some((x) => x.id === q.id) && !s.items.some((i) => i.id === q.id));
+    this.known = new Map(s.queued.map((q) => [q.id, q]));
+    return gone;
+  }
+
+  /** An event: returns the messages it takes back unread. */
+  event(e: ChatEvent): QueuedMessage[] {
+    if (e.type === "queued") this.known.set(e.id, { id: e.id, at: e.at, text: e.text, files: e.files, step: e.step, cancellable: e.cancellable });
+    else if (e.type === "user") this.known.delete(e.id);
+    else if (e.type === "unqueued" || e.type === "exited") {
+      const ids = e.type === "unqueued" ? e.ids : [...this.known.keys()];
+      const gone = ids.flatMap((id) => this.known.get(id) ?? []);
+      for (const id of ids) this.known.delete(id);
+      return gone;
+    }
+    return [];
+  }
+}
+
+/** The block of text last given back to the message box, and the messages it holds. */
+export interface Restored { msgs: QueuedMessage[]; text: string }
+
+/**
+ * Puts messages taken back into the message box: one block, in the order they were sent, ahead of what's typed there.
+ * Messages that come back separately (an assistant slow to give one back) join the last block while the box still
+ * starts with it; otherwise they start a new block.
+ */
+export function restoreDraft(draft: string, last: Restored | null, msgs: QueuedMessage[]): { draft: string; restored: Restored } {
+  const joins = last !== null && last.text !== "" && draft.startsWith(last.text);
+  const all = joins ? [...last.msgs, ...msgs].sort((a, b) => a.at - b.at) : msgs;
+  const rest = joins ? draft.slice(last.text.length).replace(/^\n+/, "") : draft;
+  const text = all.map((q) => q.text).filter(Boolean).join("\n\n");
+  return { draft: [text, rest].filter(Boolean).join("\n"), restored: { msgs: all, text } };
 }

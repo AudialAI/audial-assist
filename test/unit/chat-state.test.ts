@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyChatEvent, emptyChat, isChatDecision, MAX_ITEMS, MAX_OUTPUT, toolLabel, type ChatEvent, type ChatState } from "../../src/shared/chat";
+import { applyChatEvent, emptyChat, isChatDecision, MAX_ITEMS, MAX_OUTPUT, QueueWatch, restoreDraft, toolLabel, type ChatEvent, type ChatState, type QueuedMessage } from "../../src/shared/chat";
 
 const run = (events: ChatEvent[], s: ChatState = emptyChat()) => events.reduce(applyChatEvent, s);
 const user = (id = "u1"): ChatEvent => ({ type: "user", id, at: 1, text: "hi", files: [] });
@@ -32,6 +32,63 @@ describe("chat reducer", () => {
     expect(s).toMatchObject({ ready: false, working: false, exited: true });
     expect(emptyChat().exited).toBe(false);
     expect(run([{ type: "ready", model: "m" }], s)).toMatchObject({ ready: true, exited: false });
+  });
+
+  it("a queued message waits at the end, and becomes a message in the reply when the assistant reads it", () => {
+    const q: ChatEvent = { type: "queued", id: "q1", at: 2, text: "also this", files: [], step: true, cancellable: true };
+    let s = run([user(), { type: "text", id: "t1", text: "Working" }, q]);
+    expect(s.queued).toEqual([{ id: "q1", at: 2, text: "also this", files: [], step: true, cancellable: true }]);
+    expect(s.items).toHaveLength(2);
+    s = run([{ type: "queued", id: "q1", at: 2, text: "also this", files: [], step: false, cancellable: true }], s); // the same one again: updated
+    expect(s.queued).toEqual([{ id: "q1", at: 2, text: "also this", files: [], step: false, cancellable: true }]);
+    s = run([{ type: "user", id: "q1", at: 2, text: "also this", files: [] }, { type: "text", id: "t2", text: "On it" }], s);
+    expect(s.queued).toEqual([]);
+    expect(s.items.map((i) => i.role)).toEqual(["user", "assistant", "user", "assistant"]);
+    expect(s.items[2]).toMatchObject({ id: "q1", text: "also this" });
+    expect(s.items[3].parts).toEqual([{ kind: "text", id: "t2", text: "On it" }]);
+    expect(s.working).toBe(true);
+  });
+
+  it("unqueued takes a waiting message away; exited drops them all", () => {
+    const q = (id: string): ChatEvent => ({ type: "queued", id, at: 2, text: id, files: [], step: false, cancellable: true });
+    let s = run([user(), q("a"), q("b"), { type: "unqueued", ids: ["a"] }]);
+    expect(s.queued.map((x) => x.id)).toEqual(["b"]);
+    s = run([{ type: "exited" }], s);
+    expect(s.queued).toEqual([]);
+  });
+
+  it("QueueWatch: messages that leave the queue unread come back, in the order sent, whatever the window drew", () => {
+    const q = (id: string): ChatEvent => ({ type: "queued", id, at: 2, text: id, files: [], step: true, cancellable: true });
+    const w = new QueueWatch();
+    const back = (events: ChatEvent[]) => events.flatMap((e) => w.event(e)).map((x) => x.id);
+    expect(w.snapshot(emptyChat())).toEqual([]);
+    // Queued and taken back between two renders: still known.
+    expect(back([q("a"), q("b"), q("c"), q("b"), { type: "user", id: "b", at: 3, text: "b", files: [] }, { type: "unqueued", ids: ["a", "c"] }])).toEqual(["a", "c"]);
+    expect(back([q("d"), q("e"), { type: "exited" }])).toEqual(["d", "e"]); // the assistant stopped
+    // A new session: what the last one still had waiting comes back; what the new one has stays.
+    back([q("f"), q("g")]);
+    const next = run([user("u9"), q("g")]);
+    expect(w.snapshot(next).map((x) => x.id)).toEqual(["f"]);
+    expect(back([{ type: "unqueued", ids: ["g"] }])).toEqual(["g"]);
+    expect(back([{ type: "unqueued", ids: ["zz"] }])).toEqual([]);
+  });
+
+  it("restoreDraft: what comes back stays one block in the box, in the order sent, however it arrives", () => {
+    const m = (text: string, at: number): QueuedMessage => ({ id: text, at, text, files: [], step: true, cancellable: true });
+    let r = restoreDraft("", null, [m("second", 2), m("third", 3)]);
+    expect(r.draft).toBe("second\n\nthird");
+    // One that comes back late (its assistant was slow to give it back) joins the block in its place.
+    r = restoreDraft("", null, [m("second", 2)]);
+    r = restoreDraft(r.draft, r.restored, [m("third", 3)]);
+    expect(r.draft).toBe("second\n\nthird");
+    r = restoreDraft("third", { msgs: [m("third", 3)], text: "third" }, [m("second", 2)]);
+    expect(r.draft).toBe("second\n\nthird");
+    // What's typed after the block stays after it; a box changed since starts a new block ahead of what's there.
+    r = restoreDraft("first\nhello", { msgs: [m("first", 1)], text: "first" }, [m("fourth", 4)]);
+    expect(r.draft).toBe("first\n\nfourth\nhello");
+    r = restoreDraft("my own words", { msgs: [m("first", 1)], text: "first" }, [m("fourth", 4)]);
+    expect(r.draft).toBe("fourth\nmy own words");
+    expect(restoreDraft("", { msgs: [], text: "" }, [m("x", 5)]).draft).toBe("x");
   });
 
   it("a finished tool never goes back to running", () => {

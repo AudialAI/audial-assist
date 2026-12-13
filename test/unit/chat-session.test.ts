@@ -6,7 +6,7 @@ import { ChatSession } from "../../src/main/chat/session";
 import type { ChatAdapter } from "../../src/main/chat/adapter";
 import { applyChatEvent, type ChatEvent, type ChatInput } from "../../src/shared/chat";
 import type { AgentId, LaunchSpec, LiveState } from "../../src/shared/types";
-import { chatContextFor, liveContextText } from "../../src/main/hub/context";
+import { chatContextFor, liveContextText, PromptIds } from "../../src/main/hub/context";
 import { UNDO_NOTE } from "../../src/main/hub/turns";
 import { tmpdir, WIN } from "./helpers";
 
@@ -49,18 +49,240 @@ test("send adds the user message and passes images and file paths", async () => 
   expect(adapter.sent).toEqual([{ text: 'use these\n"/a/loop.wav"', images: ["/a/pic.png"] }]);
 });
 
-test("send is refused while a reply runs and before ready", async () => {
+test("send is refused before ready; while a reply runs messages wait, and go together when it ends", async () => {
   const adapter = new FakeAdapter();
   adapter.start = async () => {};
-  const s = new ChatSession({ agent: "claude", adapter, logFile: path.join(tmpdir(), "l.json") });
+  const s = new ChatSession({ agent: "opencode", adapter, logFile: path.join(tmpdir(), "l.json") });
   await s.start(spec(null), {});
   expect(s.send("early", [])).toBe(false);
   adapter.say({ type: "ready", model: null });
   expect(s.send("one", [])).toBe(true);
-  expect(s.send("two", [])).toBe(false);
+  expect(s.send("two", [{ path: "/a/x.wav", kind: "audio" }])).toBe(true);
+  expect(s.send("three", [])).toBe(true);
+  expect(s.state.queued.map((q) => [q.text, q.step])).toEqual([["two", false], ["three", false]]);
+  expect(adapter.sent.map((i) => i.text)).toEqual(["one"]);
   reply(adapter);
-  expect(s.send("two", [])).toBe(true);
+  expect(adapter.sent.map((i) => i.text)).toEqual(["one", 'two\n\nthree\n"/a/x.wav"']);
+  expect(s.state.queued).toEqual([]);
+  expect(s.state.items.filter((i) => i.role === "user").map((i) => i.text)).toEqual(["one", "two", "three"]);
+  expect(s.state.working).toBe(true);
+});
+
+/** An assistant that reads a message mid-reply (Claude Code, Codex): it emits "taken" when it does. */
+class SteerAdapter extends FakeAdapter {
+  steered: [string, ChatInput][] = [];
+  calls: string[] = [];
+  accept = true;
+  giveBack = true;
+  steer(id: string, input: ChatInput) { if (!this.accept) return false; this.steered.push([id, input]); return true; }
+  /** Set to hold unsteer's answer until released. */
+  gate: Promise<void> | null = null;
+  async unsteer(id: string) { this.calls.push(`unsteer ${id}`); if (this.gate) await this.gate; return this.giveBack; }
+  interrupt() { this.calls.push("interrupt"); }
+  async kill() { this.calls.push("kill"); }
+}
+
+function steering(agent: AgentId = "codex") {
+  const adapter = new SteerAdapter();
+  const session = new ChatSession({ agent, adapter, logFile: path.join(tmpdir(), "l.json"), now: () => 1000, steerContext: () => "[Live] now" });
+  return { adapter, session };
+}
+const roles = (s: ChatSession) => s.state.items.map((i) => i.role);
+
+test("an assistant that reads messages mid-reply gets a queued one at once, and it joins the reply when read", async () => {
+  const { adapter, session } = steering();
+  await session.start(spec(null), {});
+  session.send("one", []);
+  adapter.say({ type: "text", id: "t1", text: "Working" });
+  expect(session.send("also this", [{ path: "/a/pic.png", kind: "image" }])).toBe(true);
+  const id = session.state.queued[0].id;
+  expect(adapter.steered).toEqual([[id, { text: "[Live] now\n\nalso this", images: ["/a/pic.png"] }]]);
+  expect(session.state.queued[0]).toMatchObject({ text: "also this", step: true });
+  adapter.emit("taken", id);
+  expect(session.state.queued).toEqual([]);
+  expect(roles(session)).toEqual(["user", "assistant", "user"]);
+  expect(session.state.items[2]).toMatchObject({ id, text: "also this" });
+  adapter.say({ type: "text", id: "t2", text: "Sure" });
+  reply(adapter);
+  expect(roles(session)).toEqual(["user", "assistant", "user", "assistant"]);
+  expect(adapter.sent.map((i) => i.text)).toEqual(["one"]); // nothing more to send after the reply
+});
+
+test("a handed-over message read after the reply ended starts the next one; messages sent meanwhile join it", async () => {
+  const { adapter, session } = steering("claude");
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("two", []);
+  const two = session.state.queued[0].id;
+  reply(adapter); // Claude Code ends the reply, then runs what it has queued
+  expect(session.state.working).toBe(false);
+  expect(adapter.sent).toHaveLength(1);
+  expect(session.send("three", [])).toBe(true); // waits too, behind "two"
+  expect(session.state.queued.map((q) => [q.text, q.step])).toEqual([["two", true], ["three", false]]);
+  adapter.emit("taken", two);
+  expect(session.state.working).toBe(true);
+  expect(adapter.steered.map(([, i]) => i.text)).toEqual(["[Live] now\n\ntwo", "[Live] now\n\nthree"]);
+  expect(session.state.queued.map((q) => [q.text, q.step])).toEqual([["three", true]]);
+});
+
+test("a message the assistant won't take mid-reply goes when the reply ends (or at once, if it has)", async () => {
+  const { adapter, session } = steering();
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("two", []);
+  adapter.emit("steer-failed", session.state.queued[0].id);
+  expect(session.state.queued[0].step).toBe(false);
+  reply(adapter);
   expect(adapter.sent.map((i) => i.text)).toEqual(["one", "two"]);
+  reply(adapter);
+  session.send("three", []); // idle: sent at once
+  session.send("four", []);
+  reply(adapter);
+  adapter.emit("steer-failed", session.state.queued[0].id);
+  expect(adapter.sent.map((i) => i.text)).toEqual(["one", "two", "three", "four"]);
+  expect(session.state.queued).toEqual([]);
+});
+
+test("Cancel takes a waiting message back, unless the assistant has already read it", async () => {
+  const { adapter, session } = steering();
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("handed", []);
+  adapter.accept = false;
+  session.send("held", []);
+  const [handed, held] = session.state.queued.map((q) => q.id);
+  expect(await session.unqueue(held)).toBe(true);
+  expect(adapter.calls).toEqual([]); // the app had it: nothing to ask
+  adapter.giveBack = false;
+  expect(await session.unqueue(handed)).toBe(false);
+  expect(session.state.queued.map((q) => q.id)).toEqual([handed]);
+  adapter.giveBack = true;
+  expect(await session.unqueue(handed)).toBe(true);
+  expect(session.state.queued).toEqual([]);
+  expect(await session.unqueue("nope")).toBe(false);
+});
+
+test("Stop takes back what waits first, then stops the reply", async () => {
+  const { adapter, session } = steering();
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("handed", []);
+  adapter.accept = false;
+  session.send("held", []);
+  const handed = session.state.queued[0].id;
+  await session.interrupt();
+  expect(session.state.queued).toEqual([]);
+  expect(adapter.calls).toEqual([`unsteer ${handed}`, "interrupt"]);
+});
+
+test("Stop and ↑ take everything back as one change, in the order it was sent", async () => {
+  for (const how of ["stop", "recall"] as const) {
+    const { adapter, session } = steering();
+    await session.start(spec(null), {});
+    const gone: string[][] = [];
+    session.on("event", (_n: number, e: ChatEvent) => { if (e.type === "unqueued") gone.push(e.ids); });
+    session.send("one", []);
+    session.send("a", []);
+    adapter.accept = false;
+    session.send("b", []);
+    session.send("c", []);
+    const ids = session.state.queued.map((q) => q.id);
+    await (how === "stop" ? session.interrupt() : session.unqueueAll());
+    expect(gone).toEqual([ids]);
+    expect(adapter.calls).toEqual(how === "stop" ? [`unsteer ${ids[0]}`, "interrupt"] : [`unsteer ${ids[0]}`]);
+  }
+});
+
+test("a message never overtakes one the app still holds: both wait for the reply's end, in order", async () => {
+  const { adapter, session } = steering();
+  await session.start(spec(null), {});
+  session.send("one", []);
+  adapter.accept = false; // e.g. Codex while the first message still waits for Live
+  session.send("a", []);
+  adapter.accept = true;
+  session.send("b", []);
+  expect(session.state.queued.map((q) => q.step)).toEqual([false, false]);
+  expect(adapter.steered).toEqual([]);
+  reply(adapter);
+  expect(adapter.sent.map((i) => i.text)).toEqual(["one", "a\n\nb"]);
+});
+
+test("Cancel is offered only for what can still be taken back", async () => {
+  const { adapter, session } = steering();
+  (adapter as { unsteer?: unknown }).unsteer = undefined; // Codex: no way to take one back
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("handed", []);
+  adapter.accept = false;
+  session.send("held", []);
+  expect(session.state.queued.map((q) => [q.text, q.cancellable])).toEqual([["handed", false], ["held", true]]);
+});
+
+test("taking back the message the assistant held sends what the app held after it", async () => {
+  const { adapter, session } = steering("claude");
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("a", []);
+  reply(adapter); // Claude Code holds "a" and will run it next
+  session.send("b", []); // the app holds this one
+  expect(await session.unqueue(session.state.queued[0].id)).toBe(true);
+  expect(adapter.sent.map((i) => i.text)).toEqual(["one", "b"]);
+});
+
+test("Stop: a held message isn't handed over while the take-back is under way", async () => {
+  const { adapter, session } = steering("claude");
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("a", []);
+  reply(adapter);
+  session.send("b", []);
+  const [a, b] = session.state.queued.map((q) => q.id);
+  let release!: () => void;
+  adapter.gate = new Promise<void>((r) => { release = r; });
+  adapter.giveBack = false; // Claude Code read "a" meanwhile
+  const stopping = session.interrupt();
+  adapter.emit("taken", a);
+  release();
+  await stopping;
+  expect(adapter.steered.map(([id]) => id)).toEqual([a]); // "b" never went to Claude Code
+  expect(session.state.queued).toEqual([]);
+  expect(session.state.items.some((i) => i.id === b)).toBe(false); // back in the box
+});
+
+test("closing the chat takes back what the assistant holds before it stops", async () => {
+  const { adapter, session } = steering("claude");
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("a", []);
+  const a = session.state.queued[0].id;
+  await session.kill();
+  expect(adapter.calls).toEqual([`unsteer ${a}`, "kill"]);
+  expect(session.state.queued).toEqual([]);
+});
+
+test("a reply that ends stopped gives waiting messages back instead of sending them", async () => {
+  const { adapter, session } = make();
+  await session.start(spec(null), {});
+  session.send("one", []);
+  session.send("two", []);
+  adapter.say({ type: "turn-end", stopped: true });
+  expect(session.state.queued).toEqual([]);
+  expect(adapter.sent).toHaveLength(1);
+});
+
+test("what waits is dropped when the assistant exits or the chat closes", async () => {
+  const a = make();
+  await a.session.start(spec(null), {});
+  a.session.send("one", []);
+  a.session.send("two", []);
+  a.adapter.emit("exit", { code: 1 });
+  expect(a.session.state.queued).toEqual([]);
+  const b = make();
+  await b.session.start(spec(null), {});
+  b.session.send("one", []);
+  b.session.send("two", []);
+  await b.session.kill();
+  expect(b.session.state.queued).toEqual([]);
 });
 
 test("the transcript is saved at turn end and loaded only for the same chat id", async () => {
@@ -333,4 +555,14 @@ test("the adapter's tool servers pass through, and Reconnect goes to the adapter
   expect(seen).toEqual([[{ name: "audial-live", ok: false, error: "timed out" }]]);
   expect(await session.reconnectTools(["audial-live"])).toBe("done");
   expect(adapter.reconnected).toEqual([["audial-live"]]);
+});
+
+test("Claude Code's prompt hook: a message read mid-reply carries the reply's prompt_id; a new reply has its own", () => {
+  const ids = new PromptIds();
+  expect(ids.midReply({ prompt_id: "p1", prompt: "make a beat" })).toBe(false);
+  expect(ids.midReply({ prompt_id: "p1", prompt: "use the 808" })).toBe(true); // read mid-reply
+  expect(ids.midReply({ prompt_id: "p2", prompt: "next" })).toBe(false);
+  expect(ids.midReply({ prompt: "no id (an older Claude Code)" })).toBe(false);
+  expect(ids.midReply({ prompt: "still none" })).toBe(false);
+  expect(ids.midReply(null)).toBe(false);
 });

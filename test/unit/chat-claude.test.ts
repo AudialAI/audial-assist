@@ -116,6 +116,74 @@ describe("ClaudeChat", () => {
     expect(types(r, "turn-end")).toEqual([{ type: "turn-end", stopped: true }]);
   });
 
+  describe("a message sent while a reply runs", () => {
+    const replaying = async () => {
+      const r = await rig(["--session-id", "11111111-1111-4111-8111-111111111111", "--replay-user-messages"]);
+      const taken: string[] = [];
+      r.chat.on("taken", (id: string) => taken.push(id));
+      const lines = () => fs.readFileSync(r.log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+      return { ...r, taken, lines };
+    };
+
+    it("is refused with no reply running", async () => {
+      const r = await replaying();
+      expect(r.chat.steer("q-0", { text: "hi", images: [] })).toBe(false);
+    });
+
+    it("goes to Claude Code at once and is read after the current step", async () => {
+      const r = await replaying();
+      r.chat.send({ text: "steps slow", images: [] });
+      await until(() => r.events.some((e) => e.type === "tool"));
+      expect(r.chat.steer("q-1", { text: "use the 808", images: [] })).toBe(true);
+      await until(() => r.lines().some((m) => m.uuid === "q-1"));
+      expect(r.lines().find((m) => m.uuid === "q-1")).toMatchObject({ type: "user", message: { role: "user", content: "use the 808" } });
+      await until(() => r.taken.length > 0);
+      expect(r.taken).toEqual(["q-1"]);
+      expect(turnEnds(r)).toBe(0); // read mid-reply
+      await until(() => turnEnds(r) === 1);
+      expect(text(r)).toContain("Noted: use the 808.");
+    });
+
+    it("can be taken back until Claude Code reads it", async () => {
+      const r = await replaying();
+      r.chat.send({ text: "slow", images: [] });
+      await until(() => r.events.some((e) => e.type === "tool" && e.detail === "sleep"));
+      expect(r.chat.steer("q-2", { text: "never mind", images: [] })).toBe(true);
+      expect(await r.chat.unsteer("q-2")).toBe(true);
+      expect(await r.chat.unsteer("q-2")).toBe(false); // gone already
+      r.chat.interrupt();
+      await until(() => turnEnds(r) === 1);
+      await new Promise((x) => setTimeout(x, 100));
+      expect(turnEnds(r)).toBe(1); // nothing ran after the stop
+      expect(r.taken).toEqual([]);
+    });
+
+    it("read without an echo (no --replay-user-messages): a take-back that fails says it was read", async () => {
+      const r = await rig();
+      const taken: string[] = [];
+      r.chat.on("taken", (id: string) => taken.push(id));
+      r.chat.send({ text: "steps slow", images: [] });
+      await until(() => r.events.some((e) => e.type === "tool"));
+      r.chat.steer("q-4", { text: "use the 808", images: [] });
+      await until(() => text(r).includes("Noted: use the 808."), 8000);
+      expect(taken).toEqual([]);
+      expect(await r.chat.unsteer("q-4")).toBe(false);
+      expect(taken).toEqual(["q-4"]);
+    });
+
+    it("left after the reply ends, starts the next reply", async () => {
+      const r = await replaying();
+      r.chat.send({ text: "slow", images: [] });
+      await until(() => r.events.some((e) => e.type === "tool" && e.detail === "sleep"));
+      r.chat.steer("q-3", { text: "hello", images: [] });
+      r.chat.interrupt(); // Claude Code keeps it queued and runs it after the stopped reply
+      await until(() => turnEnds(r) === 2);
+      const order = r.events.filter((e) => e.type === "turn-end").map((e) => (e as { stopped: boolean }).stopped);
+      expect(order).toEqual([true, false]);
+      expect(r.taken).toEqual(["q-3"]);
+    });
+  });
+
   it("a refused resume rejects start with ResumeFailedError", async () => {
     const dir = tmpdir();
     const chat = new ClaudeChat();

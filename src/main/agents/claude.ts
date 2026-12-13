@@ -26,9 +26,10 @@ export function claudeLaunch(c: LaunchContext): LaunchSpec {
   const mcp = { mcpServers: { [SERVER_NAMES.live]: c.servers.live, [SERVER_NAMES.audial]: c.servers.audial } };
   const session = c.resumeId ? ["--resume", c.resumeId] : c.newSessionId ? ["--session-id", c.newSessionId] : [];
   const title = c.workspace.state.name || "Untitled set";
-  // Structured mode: permission questions come over stdio, and AskUserQuestion (a terminal-only picker) is off.
+  // Structured mode: permission questions come over stdio, and AskUserQuestion (a terminal-only picker) is off. A
+  // message sent mid-reply is echoed when Claude Code reads it, so the chat can show it as read.
   const structured = chat ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-    "--include-partial-messages", "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion"] : [];
+    "--include-partial-messages", "--replay-user-messages", "--permission-prompt-tool", "stdio", "--disallowedTools", "AskUserQuestion"] : [];
   // Fast: less thinking for this session. Thorough: no flag, so the user's own effort setting applies.
   const effort = c.speed === "fast" ? ["--effort", "low"] : [];
   // "Never ask" means never: Claude Code runs commands and edits files without a question (the user chose it).

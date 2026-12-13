@@ -1,7 +1,8 @@
-// The message box: files as chips (with what can be done with them), a text box that grows, attach, and Send, which
-// becomes Stop while the assistant replies. Enter sends, Shift+Enter starts a new line, Esc stops a reply. It takes
-// typing while the assistant starts: a message sent then waits (in the chat) and goes once the assistant is ready. A
-// chip can be clicked to highlight it; Backspace or Delete then removes it.
+// The message box: files as chips (with what can be done with them), a text box that grows, attach, and Send; Stop
+// shows while the assistant replies. Enter sends, Shift+Enter starts a new line, Esc stops a reply. As in the CLIs, a
+// message sent while the assistant replies waits (Queued, in the chat) until it reads it, and ↑ in the empty box brings
+// what waits back to edit. It takes typing while the assistant starts: a message sent then waits (in the chat) and goes
+// once the assistant is ready. A chip can be clicked to highlight it; Backspace or Delete then removes it.
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type KeyboardEvent, type RefObject, type SetStateAction } from "react";
 import { actionsFor, type Attached } from "../../shared/attach";
 import { ChoiceButton } from "../session/ChoiceButton";
@@ -99,7 +100,7 @@ function ModelMenu({ model, agentName, disabled }: { model: string | null; agent
   );
 }
 
-export function Composer({ agentName, liveConnected, state, session, draft, setDraft, files, setFiles, onFiles, audial, signIn, send, queue, interrupt, inputRef }: {
+export function Composer({ agentName, liveConnected, state, session, draft, setDraft, files, setFiles, onFiles, audial, signIn, send, queue, interrupt, recall, inputRef }: {
   agentName: string;
   liveConnected: boolean;
   state: ChatState;
@@ -116,10 +117,14 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
   /** A message sent before the assistant is ready: the chat keeps it and sends it once it is. */
   queue: (text: string, files: Attached[]) => void;
   interrupt: () => void;
+  /** ↑ in the empty box: the messages waiting for the assistant come back to it. */
+  recall: () => void;
   inputRef: RefObject<HTMLTextAreaElement | null>;
 }) {
   const sending = useRef(false);
-  const canSend = !state.exited && !state.working && (draft.trim() !== "" || files.length > 0);
+  const canSend = !state.exited && (draft.trim() !== "" || files.length > 0);
+  const waiting = state.queued.length > 0;
+  const recallable = state.queued.some((q) => q.cancellable);
   // The highlighted chip (the focused one), and where the keyboard goes after one is removed.
   const [selected, setSelected] = useState<string | null>(null);
   const chipBox = useRef<HTMLDivElement>(null);
@@ -182,9 +187,12 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
     if (e.key === "Enter" && !e.shiftKey && !e.altKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       void submit();
-    } else if (e.key === "Escape" && state.working) {
+    } else if (e.key === "Escape" && (state.working || waiting)) {
       e.preventDefault();
       interrupt();
+    } else if (e.key === "ArrowUp" && recallable && draft === "" && files.length === 0 && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      e.preventDefault();
+      recall();
     }
   };
 
@@ -244,12 +252,14 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
             </svg>
           </button>
           <span className="spacer" />
-          {state.working ? (
+          {state.working && (
             <button className="send stop" aria-label="Stop" title="Stop (Esc)" onClick={interrupt}>
               <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden focusable="false"><rect x="5" y="5" width="14" height="14" rx="2.5" fill="currentColor" /></svg>
             </button>
-          ) : (
-            <button className="send" aria-label="Send" title="Send (Enter)" disabled={!canSend} onClick={() => void submit()}>
+          )}
+          {(!state.working || canSend) && (
+            <button className="send" aria-label="Send" disabled={!canSend} onClick={() => void submit()}
+              title={state.working ? "Queue (Enter)" : "Send (Enter)"}>
               <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden focusable="false">
                 <path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
@@ -259,7 +269,7 @@ export function Composer({ agentName, liveConnected, state, session, draft, setD
       </div>
       <div className="composer-foot">
         {(state.model || state.ready) && <ModelMenu key={session} model={state.model} agentName={agentName} disabled={state.working || state.exited} />}
-        <span>Enter to send · Shift+Enter for a new line</span>
+        <span>{state.working ? "Enter to queue · Esc to stop" : recallable ? "↑ to edit what's queued · Enter to send" : "Enter to send · Shift+Enter for a new line"}</span>
       </div>
     </div>
   );

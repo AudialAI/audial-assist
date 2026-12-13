@@ -65,6 +65,8 @@ export const CH = {
   chatSnapshot: "chat:snapshot",
   chatSend: "chat:send",
   chatInterrupt: "chat:interrupt",
+  chatUnqueue: "chat:unqueue",
+  chatUnqueueAll: "chat:unqueue-all",
   chatAnswer: "chat:answer",
   chatModels: "chat:models",
   chatSetModel: "chat:set-model",
@@ -158,7 +160,12 @@ export interface AudialApi {
   onChatReset(fn: () => void): () => void;
   /** False when the assistant isn't ready, is replying, or there is no chat. */
   chatSend(text: string, files: Attached[]): Promise<boolean>;
+  /** Stop: messages still waiting come back to the message box first. */
   chatInterrupt(): Promise<void>;
+  /** Cancel a waiting message (it leaves the chat's queue; the window puts it back in the box); false once read. */
+  chatUnqueue(id: string): Promise<boolean>;
+  /** ↑ in an empty message box: every waiting message comes back to it, in order. */
+  chatUnqueueAll(): Promise<void>;
   chatAnswer(id: string, decision: ChatDecision): Promise<void>;
   chatModels(): Promise<ChatModel[]>;
   chatSetModel(id: string): Promise<void>;

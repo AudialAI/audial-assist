@@ -42,6 +42,31 @@ describe("turn_done in the chat view", () => {
     expect(r.out).toEqual([["turn_done", { duration_ms: 2000, live_tool_calls: 0, live_tools: {}, error: true, changed: false }]]);
   });
 
+  test("a message read mid-reply is part of the same turn: one turn, timed from the first message", async () => {
+    const r = rig();
+    r.turns.chatEvent({ type: "user", id: "u1", at: 1000, text: "split the Bass", files: [] });
+    r.turns.chatEvent({ type: "error", text: "one failed step" });
+    r.at(4000);
+    r.turns.chatEvent({ type: "user", id: "u2", at: 2000, text: "and the drums", files: [] });
+    r.at(9000);
+    r.turns.chatEvent({ type: "turn-end", stopped: false });
+    await settle();
+    expect(r.out).toEqual([["turn_done", { duration_ms: 8000, live_tool_calls: 0, live_tools: {}, error: true, changed: false }]]);
+  });
+
+  test("a new assistant session drops a turn the last one left open: the next turn is timed from its own message", async () => {
+    const r = rig();
+    r.turns.chatEvent({ type: "user", id: "u1", at: 1000, text: "hi", files: [] });
+    r.turns.chatEvent({ type: "error", text: "boom" }); // then a restart: the old chat's events stop here
+    r.at(5000);
+    r.turns.chatEvent({ type: "ready", model: null });
+    r.turns.chatEvent({ type: "user", id: "u2", at: 5000, text: "again", files: [] });
+    r.at(6000);
+    r.turns.chatEvent({ type: "turn-end", stopped: false });
+    await settle();
+    expect(r.out).toEqual([["turn_done", { duration_ms: 1000, live_tool_calls: 0, live_tools: {}, error: false, changed: false }]]);
+  });
+
   test("a turn end with no message before it (a replayed or closed chat) reports nothing", async () => {
     const r = rig();
     r.turns.chatEvent({ type: "turn-end", stopped: true });

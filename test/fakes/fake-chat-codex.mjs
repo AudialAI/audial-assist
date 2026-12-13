@@ -25,6 +25,8 @@ export function run(_args) {
   let serverId = 0;
   const waiting = new Map(); // server request id -> callback(result | error)
   let slowTurn = null;
+  /** The turn in progress (turn/steer needs it), or null. */
+  let activeTurn = null;
 
   const ask = (method, params, then) => {
     const id = serverId++;
@@ -37,8 +39,10 @@ export function run(_args) {
     note("item/agentMessage/delta", { threadId, itemId: id, delta: text.slice(3) });
     note("item/completed", { item: { type: "agentMessage", id, text, phase: "final_answer" }, threadId, turnId: `turn-${turnCount}` });
   };
-  const finish = (status = "completed") =>
+  const finish = (status = "completed") => {
+    activeTurn = null;
     note("turn/completed", { threadId, turn: { id: `turn-${turnCount}`, status, error: null, items: [] } });
+  };
   const cmdItem = (status, extra = {}) => ({
     type: "commandExecution", id: "exec-1", command: "/bin/zsh -lc ls", cwd: "/tmp", status,
     commandActions: [{ type: "listFiles", command: "ls", path: null }], aggregatedOutput: null, exitCode: null, ...extra,
@@ -169,9 +173,21 @@ export function run(_args) {
         turnCount++;
         const text = (p.input ?? []).filter((i) => i.type === "text").map((i) => i.text).join(" ");
         if (/slow/.test(text)) slowTurn = true; // stays open until turn/interrupt
+        activeTurn = `turn-${turnCount}`;
         reply({ turn: { id: `turn-${turnCount}`, status: "inProgress", items: [] } });
         note("turn/started", { threadId, turn: { id: `turn-${turnCount}`, status: "inProgress" } });
         setTimeout(() => script(text), 5);
+        return;
+      }
+      // Like Codex 0.177: the message joins the running turn and shows as a userMessage item (with our id) when read.
+      // FAKE_STEER=refuse: refused; FAKE_STEER=unread: accepted, never read.
+      case "turn/steer": {
+        if (process.env.FAKE_STEER === "refuse" || !activeTurn || p.expectedTurnId !== activeTurn) return fail(-32600, "no matching active turn");
+        const turnId = activeTurn;
+        reply({ turnId });
+        if (process.env.FAKE_STEER === "unread") return;
+        const item = { type: "userMessage", id: `user-${p.clientUserMessageId}`, clientId: p.clientUserMessageId, content: p.input };
+        setTimeout(() => { note("item/started", { item, threadId, turnId }); note("item/completed", { item, threadId, turnId }); }, 5);
         return;
       }
       case "turn/interrupt":

@@ -182,6 +182,60 @@ describe("CodexChat", () => {
     expect(i.params).toEqual({ threadId: "thread-1", turnId: "turn-1" });
   });
 
+  describe("a message sent while a reply runs", () => {
+    /** The adapter's events and its taken / steer-failed signals, in order. */
+    const watch = (s: ReturnType<typeof setup>) => {
+      const order: string[] = [];
+      s.chat.on("event", (e: ChatEvent) => { if (e.type === "turn-end") order.push(`turn-end ${e.stopped}`); });
+      s.chat.on("taken", (id: string) => order.push(`taken ${id}`));
+      s.chat.on("steer-failed", (id: string) => order.push(`steer-failed ${id}`));
+      return order;
+    };
+
+    it("is refused with no reply running", async () => {
+      const s = await started();
+      expect(s.chat.steer("c-0", { text: "hi", images: [] })).toBe(false);
+    });
+
+    it("joins the running turn with turn/steer, and is read when Codex says so", async () => {
+      const s = await started();
+      const order = watch(s);
+      s.chat.send({ text: "slow", images: [] });
+      await until(() => s.events.some((e) => e.type === "tool"));
+      expect(s.chat.steer("c-1", { text: "use the 808", images: ["/a/p.png"] })).toBe(true);
+      await until(() => order.includes("taken c-1"));
+      expect(s.stdin().find((l) => l.method === "turn/steer").params).toEqual({ threadId: "thread-1", expectedTurnId: "turn-1",
+        clientUserMessageId: "c-1", input: [{ type: "text", text: "use the 808", text_elements: [] }, { type: "localImage", path: "/a/p.png" }] });
+      s.chat.interrupt();
+      await until(() => ended(s.events) > 0);
+      expect(order).toEqual(["taken c-1", "turn-end true"]); // read once
+    });
+
+    it("sent before the turn's id is known, waits for it", async () => {
+      const s = await started();
+      const order = watch(s);
+      s.chat.send({ text: "slow", images: [] });
+      expect(s.chat.steer("c-2", { text: "now", images: [] })).toBe(true);
+      await until(() => order.includes("taken c-2"));
+      const methods = s.stdin().map((l) => l.method).filter(Boolean);
+      expect(methods.indexOf("turn/steer")).toBeGreaterThan(methods.indexOf("turn/start"));
+    });
+
+    it("refused, or still unread when the turn ends, comes back before the turn ends", async () => {
+      for (const mode of ["refuse", "unread"]) {
+        const s = await started({ FAKE_STEER: mode });
+        const order = watch(s);
+        s.chat.send({ text: "slow", images: [] });
+        await until(() => s.events.some((e) => e.type === "tool"));
+        s.chat.steer("c-3", { text: "later", images: [] });
+        if (mode === "refuse") await until(() => order.includes("steer-failed c-3"));
+        s.chat.interrupt();
+        await until(() => ended(s.events) > 0);
+        expect(order).toEqual(["steer-failed c-3", "turn-end true"]);
+      }
+    });
+  });
+
   it("the process dying mid-turn ends the turn with an error", async () => {
     const s = await started();
     const exits: unknown[] = [];

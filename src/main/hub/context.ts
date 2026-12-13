@@ -54,3 +54,21 @@ export function chatContextFor(agent: AgentId, live: { state: LiveState },
     return { text: promptContext(live.state, note, changes.text), sent: () => { if (note) turns.takeUndoNote(agent); changes.accept(); } };
   };
 }
+
+/**
+ * Claude Code runs its prompt hook again for a message it reads mid-reply (one sent while it worked), with the reply's
+ * own prompt_id. Such a message joins the turn in progress: the turn doesn't end there, and it gets only the [Live]
+ * line (Live's changes since the last reply are partly the reply's own).
+ */
+export class PromptIds {
+  private last: string | null = null;
+
+  /** True when this prompt belongs to the reply the last one started. */
+  midReply(payload: unknown): boolean {
+    const id = (payload as { prompt_id?: unknown } | null)?.prompt_id;
+    const ok = typeof id === "string" && id !== "" ? id : null;
+    const same = ok !== null && ok === this.last;
+    this.last = ok;
+    return same;
+  }
+}
