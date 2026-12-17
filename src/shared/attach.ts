@@ -29,6 +29,14 @@ export function quotePath(p: string): string {
   return /["\u0000-\u001f]/.test(p) ? JSON.stringify(p) : `"${p}"`;
 }
 const q = quotePath;
+const baseName = (p: string) => p.split(/[\\/]/).pop() || p;
+
+/** Two recordings: which one is the voice is the user's choice. Each choice puts the other one in that voice. The
+ * request doesn't confirm the voice for the user: the assistant asks them first. */
+function voiceChoices([x, y]: Attached[]): Choice[] {
+  return [[x, y], [y, x]].map(([voice, take], i) => ({ id: `voice-${i + 1}`, label: `Voice: ${baseName(voice.path)}`,
+    prompt: `Change the voice of ${q(take.path)} to the voice in ${q(voice.path)} with Audial Vocal to Vocal, and import the result onto a new audio track at bar 1.` }));
+}
 
 export function actionsFor(files: Attached[]): AttachAction[] {
   if (!files.length) return [];
@@ -55,6 +63,9 @@ export function actionsFor(files: Attached[]): AttachAction[] {
       { id: "analyse", label: "Analyse", audial: true, prompt: p
         ? `Analyse ${p} with Audial (tempo, key, sections) and tell me what you find.`
         : `Analyse each of these with Audial (tempo, key, sections) and tell me what you find: ${list}.` },
+      ...(files.length === 2 ? [{ id: "voice", label: "Change the voice", audial: true,
+        prompt: `Change the voice of one of these to the voice in the other with Audial Vocal to Vocal: ${list}.`,
+        choices: voiceChoices(files) }] : []),
       { id: "import", label: one ? "Import to a track" : "Import onto new tracks", audial: false, prompt: p
         ? `Import ${p} onto a new audio track at bar 1.`
         : `Import each of these onto its own new audio track at bar 1: ${list}.` },

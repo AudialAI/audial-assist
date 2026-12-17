@@ -26,13 +26,31 @@ test("one audio file: the Audial tools, importing, or just adding it to the mess
 });
 
 test("several audio files: the same tools, for each", () => {
-  const files = [a("/a/kick.wav"), a("/a/snare.wav")];
+  const files = [a("/a/kick.wav"), a("/a/snare.wav"), a("/a/hat.wav")];
   expect(ids(files)).toEqual(["add", "stems", "resynth", "midi", "analyse", "import"]);
   const by = Object.fromEntries(actionsFor(files).map((x) => [x.id, x]));
-  expect(by.add.prompt).toBe('"/a/kick.wav" "/a/snare.wav" ');
+  expect(by.add.prompt).toBe('"/a/kick.wav" "/a/snare.wav" "/a/hat.wav" ');
   expect(by.import.label).toBe("Import onto new tracks");
-  expect(by.import.prompt).toBe('Import each of these onto its own new audio track at bar 1: "/a/kick.wav", "/a/snare.wav".');
-  expect(by.stems.prompt).toBe('Split each of these into stems with Audial and put each stem on its own new audio track: "/a/kick.wav", "/a/snare.wav".');
+  expect(by.import.prompt).toBe('Import each of these onto its own new audio track at bar 1: "/a/kick.wav", "/a/snare.wav", "/a/hat.wav".');
+  expect(by.stems.prompt).toBe('Split each of these into stems with Audial and put each stem on its own new audio track: "/a/kick.wav", "/a/snare.wav", "/a/hat.wav".');
+});
+
+test("two audio files can also change the voice: one is the recording, the other the voice, and the user says which", () => {
+  const files = [a("/Users/maya/Downloads/verse take.wav"), a("C:\\Voices\\Ana.m4a")];
+  expect(ids(files)).toEqual(["add", "stems", "resynth", "midi", "analyse", "voice", "import"]);
+  const voice = actionsFor(files).find((x) => x.id === "voice")!;
+  expect(voice).toMatchObject({ label: "Change the voice", audial: true });
+  expect(voice.choices?.map((c) => c.label)).toEqual(["Voice: verse take.wav", "Voice: Ana.m4a"]);
+  expect(voice.choices?.map((c) => c.prompt)).toEqual([
+    'Change the voice of "C:\\Voices\\Ana.m4a" to the voice in "/Users/maya/Downloads/verse take.wav" with Audial Vocal to Vocal, and import the result onto a new audio track at bar 1.',
+    'Change the voice of "/Users/maya/Downloads/verse take.wav" to the voice in "C:\\Voices\\Ana.m4a" with Audial Vocal to Vocal, and import the result onto a new audio track at bar 1.',
+  ]);
+  // The request never confirms the voice on the user's behalf: the assistant asks for that before it runs.
+  for (const c of voice.choices!) expect(c.prompt).not.toMatch(/permission|consent/i);
+  // Only for exactly two audio files.
+  expect(ids([a("/a/take.wav")])).not.toContain("voice");
+  expect(ids([a("/a/take.wav"), a("/a/voice.wav"), a("/a/other.wav")])).not.toContain("voice");
+  expect(ids([a("/a/take.wav"), a("/a/riff.mid")])).not.toContain("voice");
 });
 
 test("MIDI files import onto MIDI tracks; audio and MIDI together import each to its kind of track", () => {
@@ -61,8 +79,9 @@ test("a synth preset asks which synth: Vital or Serum 2, each with its own reque
   const two = actionsFor([a("/a/pad.wav"), a("/a/lead.wav")]).find((x) => x.id === "resynth")!;
   expect(two.choices?.[1].prompt).toBe(
     'Use Audial Resynth on each of these to make a Serum 2 preset, and load each in Serum 2 on its own new MIDI track: "/a/pad.wav", "/a/lead.wav".');
-  // Only the synth preset asks.
+  // Only the synth preset asks (and, for two files, which one is the voice).
   expect(actionsFor([a("/a/pad.wav")]).filter((x) => x.choices).map((x) => x.id)).toEqual(["resynth"]);
+  expect(actionsFor([a("/a/pad.wav"), a("/a/lead.wav")]).filter((x) => x.choices).map((x) => x.id)).toEqual(["resynth", "voice"]);
 });
 
 test("a Windows path goes into the prompt as it is, its backslashes not doubled", async () => {

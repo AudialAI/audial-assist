@@ -39,7 +39,8 @@ try them with free runs.
   one Live undo step, and refuses if you've edited the set by hand since.
 - **You decide how freely it acts:** ask before every change, change the set freely, or never ask.
 - **Audial's tools, one click away:** split stems, make a Vital or Serum 2 preset from a sound, transcribe audio to
-  MIDI, check a mix. Drop a file anywhere on the window to see what it can do with it.
+  MIDI, put a vocal in another voice (Vocal to Vocal), check a mix. Drop a file anywhere on the window to see what it
+  can do with it.
 - **Each set keeps its chat.** Reopen a set and its conversation carries on, with notes the assistant keeps about the
   project.
 - **Stays out of the way.** Closing the window keeps the app in the menu bar (the notification area on Windows), and

@@ -241,3 +241,26 @@ test("the instructions point at align_midi_to_audio and say never to nudge notes
     expect(c).toMatch(/never adds or removes notes/i);
   }
 });
+
+test("the instructions have a Vocal to Vocal recipe: export the clip, ask for consent, convert, import where the clip starts", () => {
+  const ws = openWorkspace("vox1", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
+    expect(c).toContain("(Vocal to Vocal:");
+    const recipe = c.slice(c.indexOf("(Vocal to Vocal:"));
+    const steps = ["`export_clip_audio`", "`vox2vox`", "`import_audio`"].map((t) => recipe.indexOf(t));
+    expect(steps.every((i) => i >= 0)).toBe(true);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    // The output keeps the recording's length and start, so it goes where the clip starts, on a track of its own.
+    expect(recipe).toContain('"<clip> (Vocal to Vocal)"');
+    expect(recipe).toMatch(/at the clip's position/);
+    // The user confirms the voice before anything is sent, in the same words as every Audial surface.
+    expect(recipe).toContain('"This is my voice, or I have permission from the person whose voice it is."');
+    expect(recipe.indexOf("This is my voice")).toBeLessThan(recipe.indexOf("`consent: true`"));
+    expect(recipe).toMatch(/never assume it/i);
+    // A clip with music: separate it, and import both results.
+    expect(recipe).toContain("`separate: true`");
+    expect(recipe).toContain("`vox.wav`");
+    expect(recipe).toContain("`mix.wav`");
+  }
+});

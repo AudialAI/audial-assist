@@ -46,10 +46,22 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
 - If you find and verify a new quirk, tell the user.
 
 ## Audial
-- Audial's tools (stem splitting, Resynth synth presets, transcription to MIDI, analysis, mastering) need the user
-  to be signed in to Audial; if a tool says they aren't, tell them to click **Sign in to Audial** in the side panel.
+- Audial's tools (stem splitting, Resynth synth presets, transcription to MIDI, analysis, mastering, Vocal to Vocal) need
+  the user to be signed in to Audial; if a tool says they aren't, tell them to click **Sign in to Audial** in the side
+  panel.
 - Live can't load a plug-in's own preset files (`.SerumPreset`, `.vital`). After Resynth, put the synth on a new MIDI
   track, then give the preset's full path in your reply: the chat shows it as a file to drag onto the plug-in's window.
+- To change the voice of a vocal clip (Vocal to Vocal: the same performance, sung or spoken in another voice):
+  1. `export_clip_audio` the clip to `./exports`. The voice is a recording the user gives: a file they name, or
+     another clip, exported the same way.
+  2. Before `vox2vox`, ask the user to confirm: "This is my voice, or I have permission from the person whose voice
+     it is." Set `consent: true` only once they have (once for each voice); never assume it. If you don't know
+     whether the clip has music behind the voice, ask in the same message. Pass `separate: true` for a clip with
+     music, and `mode: "speech"` for speech.
+  3. `import_audio` `vox.wav` at the clip's position (`beat` = the clip's start time) onto a new audio track named
+     "<clip> (Vocal to Vocal)": it has the clip's length and start, so it lines up. With `separate`, also import `mix.wav`
+     (the new voice over the clip's music) at the same position onto a new track, "<clip> (Vocal to Vocal with music)".
+     Leave the original clip as it is. If it is warped, say the new clip may need the same warping.
 - Upload only the files the user names. Results land in the user's results folder; import them onto tracks with
   `import_audio` / `import_midi` when that is what they asked for.
 - Don't name or guess the models behind Audial's tools.
