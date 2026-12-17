@@ -95,8 +95,12 @@ test("with free runs left, an Audial job waits on the offer: See tools, then Do 
 test("Use a free run lets the job through; after the last one, the next job goes Live's way", async () => {
   await start({ subscribed: false, remaining: 1 });
   await say("stems");
-  await w.getByTestId("audial-offer").getByRole("button", { name: "Use a free run · 1 left" }).click();
-  api.remaining = 0; // the run was spent
+  const use = w.getByTestId("audial-offer").getByRole("button", { name: "Use a free run · 1 left" });
+  await expect(use).toBeVisible();
+  // The run is spent once Audial runs: before the click, since the reply (and the app's next look at the account) can
+  // come before the click returns.
+  api.remaining = 0;
+  await use.click();
   await expect(reply("Split it with Audial.")).toHaveCount(1);
   await expect(w.getByTestId("permission")).toContainText("Used a free run");
   await expect(w.getByText(/0 free runs left/)).toBeVisible(); // the app asked Audial again after the reply
