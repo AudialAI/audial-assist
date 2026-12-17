@@ -292,6 +292,8 @@ def test_stale_session_file(tmp_path):
     with pytest.raises(LiveError) as e:
         LiveClient(p).connect()
     assert e.value.code == "NOT_RUNNING" and "Audial" in e.value.message
+    # Plugin users have no audial-live on PATH: the fix runs through uvx.
+    assert "`uvx audial-live install`" in e.value.message
 
 
 def test_client_pipelines_and_errors(stack):

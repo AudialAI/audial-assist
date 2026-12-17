@@ -14,7 +14,7 @@ from .server import SocketServer
 for _late in (ops_mirror,):
     importlib.reload(_late)
 
-SCRIPT_VERSION = "0.1.8"
+SCRIPT_VERSION = "0.1.9"
 SESSION_PATH = os.path.join(os.path.expanduser("~"), ".audial", "live", "session.json")
 LINGER_S = 0.002  # after a reply, wait up to this long for the client's next request ...
 LINGER_MAX_S = 0.008  # ... for at most this much of each tick in total

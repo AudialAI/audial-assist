@@ -197,7 +197,7 @@ def test_dev_stats(stack):
     c.call_many([("ping", {})] * 10)
     st = c.call("dev.stats")
     assert st["tick_intervals_s"]["timer"]["n"] > 0
-    assert st["script_version"] == "0.1.8"
+    assert st["script_version"] == "0.1.9"
 
 
 def test_device_load_native_then_browser(stack):

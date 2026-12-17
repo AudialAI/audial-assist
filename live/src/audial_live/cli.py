@@ -21,9 +21,9 @@ def _doctor(session: Path) -> int:
     v = install.installed_version(ul)
     if v is None:
         ok = False
-        print("Audial script:    not installed — run: audial-live install")
+        print("Audial script:    not installed — run: uvx audial-live install")
     elif v != __version__:
-        print(f"Audial script:    {v} installed, this package is {__version__} — run: audial-live install")
+        print(f"Audial script:    {v} installed, this package is {__version__} — run: uvx audial-live install")
     else:
         print(f"Audial script:    {v}")
     try:

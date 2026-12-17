@@ -29,7 +29,8 @@ class LiveError(Exception):
 
 NOT_RUNNING_MSG = (
     "Live isn't running, or the Audial control surface is off. In Live: Settings → Link, Tempo & MIDI → "
-    "Control Surface → choose \"Audial\" (run `audial-live install` first, then restart Live)."
+    "Control Surface → choose \"Audial\". If it isn't in the list, install it (Audial Assist does that during setup; "
+    "without the app, run `uvx audial-live install`), then restart Live."
 )
 
 
