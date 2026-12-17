@@ -63,6 +63,7 @@ def test_surface_loads_and_serves(tmp_path, monkeypatch):
 
     asked = []
     monkeypatch.setattr(launcher, "open_app_if_requested", lambda *a, **kw: asked.append(True) or False)
+    monkeypatch.setattr(launcher, "_STARTED", [])  # a Live that has just started
     c_instance = types.SimpleNamespace(song=lambda: song)
     # Core picks ports 9890-9899 by default; use a private range for the test
     orig = core_mod.Core.__init__
