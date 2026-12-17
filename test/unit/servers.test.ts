@@ -20,7 +20,7 @@ test("mcpServers runs the bundled wheel and pins audial-mcp", () => {
     args: ["tool", "run", "--python", "3.12", "--exclude-newer", PY_DEPS_AS_OF, `audial-mcp==${AUDIAL_MCP_VERSION}`],
     env: { AUDIAL_CLIENT: "audial-assist/0.1.0" },
   });
-  expect(AUDIAL_MCP_VERSION).toBe("0.8.1");
+  expect(AUDIAL_MCP_VERSION).toBe("0.13.0");
   // Every dependency resolves as it was on this date, so a package published later can't change what users run.
   expect(PY_DEPS_AS_OF).toMatch(/^\d{4}-\d{2}-\d{2}T00:00:00Z$/);
   expect(Date.parse(PY_DEPS_AS_OF)).toBeLessThanOrEqual(Date.now());
@@ -36,15 +36,33 @@ test("manifest has all 59 audial-live tools with their kinds, and the audial too
   expect(m.live.live_context).toBe("read");
   expect(m.live.create_tracks).toBe("write");
   expect(m.live.delete_tracks).toBe("destructive");
-  expect(Object.keys(m.audial).length).toBeGreaterThan(0);
+  expect(Object.keys(m.audial)).toHaveLength(22);
   expect(Object.values(m.audial).every((k) => ["read", "write", "destructive"].includes(k))).toBe(true);
+  // Anything that uploads audio or starts a job is a write, so "Ask before every change" asks before audio leaves.
+  expect(m.audial.vox2vox).toBe("write");
+  expect(m.audial.mashup).toBe("write");
+  expect(m.audial.analyze).toBe("write");
+  expect(m.audial.sign_out).toBe("destructive");
+  // Reading the account's own state sends nothing: reads.
+  expect(m.audial.usage).toBe("read");
+  expect(m.audial.service_status).toBe("read");
+  expect(m.audial.pipeline_status).toBe("read");
+});
+
+test("the tool manifest is made from the pinned audial-mcp", () => {
+  const script = fs.readFileSync(path.join(__dirname, "..", "..", "scripts", "tool-manifest.mjs"), "utf8");
+  expect(script).toContain(`"audial-mcp==${AUDIAL_MCP_VERSION}"`);
 });
 
 test("the pinned audial-mcp was published before PY_DEPS_AS_OF (or uv can't find it)", () => {
-  // Releases of audial-mcp and their dates: add a line when AUDIAL_MCP_VERSION moves.
-  const released: Record<string, string> = { "0.8.1": "2026-11-11" };
+  // Releases of audial-mcp and their PyPI upload dates: add a line when AUDIAL_MCP_VERSION moves. null: not on PyPI
+  // yet. Once it is, put its upload date here and move PY_DEPS_AS_OF to a day after it (and after the audial-sdk it
+  // needs), with the release.
+  const released: Record<string, string | null> = { "0.8.1": "2026-11-11", "0.12.0": "2026-12-16", "0.13.0": "2026-12-16" };
   expect(released[AUDIAL_MCP_VERSION]).toBeDefined();
-  expect(Date.parse(released[AUDIAL_MCP_VERSION])).toBeLessThan(Date.parse(PY_DEPS_AS_OF));
+  const date = released[AUDIAL_MCP_VERSION];
+  expect(date, `audial-mcp ${AUDIAL_MCP_VERSION} isn't on PyPI yet: set its upload date and PY_DEPS_AS_OF at release`).not.toBeNull();
+  expect(Date.parse(date!)).toBeLessThan(Date.parse(PY_DEPS_AS_OF));
 });
 
 test("a server whose packages are all cached starts offline (no PyPI check that can hang without internet)", () => {
