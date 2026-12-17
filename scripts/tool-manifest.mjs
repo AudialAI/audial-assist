@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const wheel = fs.readdirSync(path.join(root, "resources", "python")).find((f) => f.endsWith(".whl"));
 const uv = process.env.AUDIAL_UV || "uv";
-const AUDIAL_MCP = "audial-mcp==0.8.1";
+const AUDIAL_MCP = "audial-mcp==0.13.0";
 
 function listTools(args) {
   return new Promise((resolve, reject) => {

@@ -69,16 +69,19 @@
     "generate_samples": "write",
     "get_lyrics": "write",
     "list_results": "read",
+    "mashup": "write",
     "master": "write",
-    "pipeline_status": "write",
+    "pipeline_status": "read",
     "segment": "write",
-    "service_status": "write",
+    "service_status": "read",
     "sign_in": "write",
     "sign_out": "destructive",
     "sound2serum": "write",
     "sound2vital": "write",
     "stem_split": "write",
     "tag_audio": "write",
-    "text2vox": "write"
+    "text2vox": "write",
+    "usage": "read",
+    "vox2vox": "write"
   }
 }
