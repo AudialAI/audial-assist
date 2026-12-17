@@ -37,3 +37,25 @@ def test_launcher_ignores_missing_or_bad_flag(tmp_path):
     ok.write_text(json.dumps({"mac_bundle_id": "ai.audialmusic.audialforlive"}))
     assert not launcher.open_app_if_requested(str(ok), popen=boom, platform="darwin")
     assert calls == []
+
+
+def test_opens_when_live_starts_not_on_every_set_load(tmp_path):
+    # Live builds the control surface again each time a set loads. The app opens once, when Live starts: a user who
+    # quit it must not see it come back when they open another set.
+    flag = tmp_path / "open-app.json"
+    flag.write_text(json.dumps({"mac_bundle_id": "ai.audialmusic.audialassist"}))
+    calls, started = [], []
+    assert launcher.open_app_when_live_starts(started, str(flag), popen=calls.append, platform="darwin")
+    assert not launcher.open_app_when_live_starts(started, str(flag), popen=calls.append, platform="darwin")
+    assert not launcher.open_app_when_live_starts(started, str(flag), popen=calls.append, platform="darwin")
+    assert calls == [["open", "-g", "-b", "ai.audialmusic.audialassist"]]
+
+
+def test_a_flag_written_after_live_started_waits_for_the_next_start(tmp_path):
+    # The setting was off when Live started (the app is open, the user turns it on): loading a set doesn't open it.
+    flag = tmp_path / "open-app.json"
+    calls, started = [], []
+    assert not launcher.open_app_when_live_starts(started, str(flag), popen=calls.append, platform="darwin")
+    flag.write_text(json.dumps({"mac_bundle_id": "ai.audialmusic.audialassist"}))
+    assert not launcher.open_app_when_live_starts(started, str(flag), popen=calls.append, platform="darwin")
+    assert calls == []

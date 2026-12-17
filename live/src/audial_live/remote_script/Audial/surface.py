@@ -33,7 +33,7 @@ class AudialSurface(ControlSurface):
         self._start_timer()
         try:
             from . import launcher
-            launcher.open_app_if_requested()
+            launcher.open_app_when_live_starts()
         except Exception:
             pass
 
