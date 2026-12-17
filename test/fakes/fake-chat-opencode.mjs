@@ -156,6 +156,7 @@ export async function run(args) {
         const sessionID = pending.get(id);
         if (!pending.delete(id)) { json({ name: "PermissionNotFoundError" }, 404); return; }
         json(true);
+        if (b.message) record(`reply message: ${b.message}`);
         emit("permission.replied", { sessionID, requestID: id, reply: b.reply });
         if (sessionID === CHILD) {
           task("completed");

@@ -47,8 +47,18 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
 
 ## Audial
 - Audial's tools (stem splitting, Resynth synth presets, transcription to MIDI, analysis, mastering, Vocal to Vocal) need
-  the user to be signed in to Audial; if a tool says they aren't, tell them to click **Sign in to Audial** in the side
-  panel.
+  the user to be signed in to Audial, and an Audial plan after a few free runs. Call them when they are the right
+  tool: the app decides each call by the user's plan (it runs, the user is offered a free run, or it comes back "Not
+  run"). To sign in, the user clicks **Sign in to Audial** in the side panel.
+- When an Audial tool comes back "Not run", or the user turns it down, don't try it again: do the job with Live's own
+  tools, or say in one line what Live can't do without Audial. Don't call Audial's tools again in this chat unless the
+  user asks for Audial, and don't bring up plans or prices: the app shows the user their options.
+  - Audio to MIDI: `convert` (drums, harmony or melody). Tempo: the clip's warp (`warp_markers`). Levels and tone:
+    `analyze_audio`, then a chain on the Master track (EQ Eight, Glue Compressor, Limiter) with `load_device` and
+    `set_device_params`. A synth sound like a sample: build it on one of Live's synths (Wavetable, Drift, Operator)
+    instead of a Serum or Vital preset.
+  - Live has nothing for splitting stems, changing a voice, vocals or music from text, mashups, sample packs or
+    lyrics. Don't install other software for them unless the user asks.
 - Live can't load a plug-in's own preset files (`.SerumPreset`, `.vital`). After Resynth, put the synth on a new MIDI
   track, then give the preset's full path in your reply: the chat shows it as a file to drag onto the plug-in's window.
 - To change the voice of a vocal clip (Vocal to Vocal: the same performance, sung or spoken in another voice):

@@ -21,7 +21,7 @@ export function opencodeLaunch(c: LaunchContext): LaunchSpec {
   const local = (s: { command: string; args: string[]; env: Record<string, string> }) =>
     ({ type: "local", command: [s.command, ...s.args], environment: s.env, timeout: OPENCODE_MCP_TIMEOUT_MS });
   const permission: Record<string, "allow" | "ask" | "deny"> = {};
-  for (const [server, tool, a] of toolRules(c.manifest, c.freedom)) permission[opencodeToolName(server, tool)] = a;
+  for (const [server, tool, a] of toolRules(c.manifest, c.freedom, c.style)) permission[opencodeToolName(server, tool)] = a;
   // OpenCode runs shell commands without asking by default. The set's folder can hold text another agent wrote,
   // so the app asks first unless the user chose "Never ask".
   if (c.freedom !== "never") permission.bash = "ask";

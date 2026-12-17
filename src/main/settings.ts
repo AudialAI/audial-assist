@@ -10,6 +10,10 @@ export function normaliseSettings(raw: unknown): Settings {
   const s: Settings = { ...DEFAULT_SETTINGS, ...(raw && typeof raw === "object" ? raw : {}) };
   if (!SPEEDS.includes(s.speed)) s.speed = DEFAULT_SETTINGS.speed;
   if (!APPEARANCES.includes(s.appearance)) s.appearance = DEFAULT_SETTINGS.appearance;
+  if (s.audialTips !== undefined && typeof s.audialTips !== "boolean") delete s.audialTips;
+  const shown = s.audialTipsShown as unknown;
+  if (shown !== undefined && (!shown || typeof shown !== "object" || Array.isArray(shown)
+    || !Object.values(shown).every((v) => typeof v === "number" && Number.isFinite(v)))) delete s.audialTipsShown;
   return s;
 }
 

@@ -1,7 +1,7 @@
 // Codex: everything through -c overrides at launch (TOML values), so ~/.codex/config.toml is never touched.
 // The turn-end signal is `notify` (project hooks would need the user to trust them first).
 import type { LaunchContext, LaunchSpec } from "../../shared/types";
-import { SERVER_NAMES, approvalFor } from "./permissions";
+import { SERVER_NAMES, ruleFor } from "./permissions";
 import { toml, tomlKey } from "./quote";
 
 export function codexLaunch(c: LaunchContext): LaunchSpec {
@@ -17,7 +17,7 @@ export function codexLaunch(c: LaunchContext): LaunchSpec {
     set(`${base}.startup_timeout_sec`, 60);
     set(`${base}.default_tools_approval_mode`, dflt === "allow" ? "approve" : "prompt");
     for (const [tool, kind] of Object.entries(c.manifest[key])) {
-      const a = approvalFor(kind, c.freedom);
+      const a = ruleFor(key, tool, kind, c.freedom, c.style);
       if (a !== dflt) set(`${base}.tools.${tomlKey(tool)}.approval_mode`, a === "allow" ? "approve" : "prompt");
     }
   }

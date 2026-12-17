@@ -14,7 +14,7 @@ export function claudeLaunch(c: LaunchContext): LaunchSpec {
   const settingsFile = path.join(dir, "claude-settings.json");
   // Without project settings Claude Code doesn't read the set's CLAUDE.md, so the app's instructions go in this way.
   const instructionsFile = path.join(dir, "instructions.md");
-  const rules = toolRules(c.manifest, c.freedom);
+  const rules = toolRules(c.manifest, c.freedom, c.style);
   const allow = rules.filter((r) => r[2] === "allow").map(([s, t]) => `mcp__${s}__${t}`);
   const ask = rules.filter((r) => r[2] === "ask").map(([s, t]) => `mcp__${s}__${t}`);
   allow.push(...projectNotesRules(c));

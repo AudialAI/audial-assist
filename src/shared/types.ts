@@ -70,6 +70,10 @@ export interface Settings {
   agent: AgentId | null; freedom: Freedom; openWithLive: boolean; onboarded: boolean; chatStyle: ChatStyle; speed: Speed;
   /** The colour theme: follow the computer's light/dark setting, or always one of them. */
   appearance: Appearance;
+  /** The note that Audial can do a job better, for a user without a plan: false turns it off (Settings). */
+  audialTips?: boolean;
+  /** When the note last named each of Audial's tools (ms since 1970): at most once a week each. */
+  audialTipsShown?: Record<string, number>;
 }
 
 export interface AudialStatus { signedIn: boolean; email?: string; subscribed?: boolean; remaining?: number | null; error?: string }
@@ -168,4 +172,4 @@ export interface ExportFile { name: string; path: string; kind: "audio" | "midi"
 export type ProblemReport = { name: string; where: "downloads" | "desktop" | "temp" } | null;
 
 /** Notices shown as cards outside any turn (Audial plan, sign-in, the assistant stopping). */
-export interface Notice { id: string; kind: "audial-plan" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "info"; text: string }
+export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "info"; text: string }

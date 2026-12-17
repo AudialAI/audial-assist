@@ -566,3 +566,32 @@ test("Claude Code's prompt hook: a message read mid-reply carries the reply's pr
   expect(ids.midReply({ prompt: "still none" })).toBe(false);
   expect(ids.midReply(null)).toBe(false);
 });
+
+test("the app's gate answers Audial's jobs itself, or shows the free-run offer; turning it down tells the assistant why", async () => {
+  const adapter = new FakeAdapter();
+  const answers: [string, string, string | undefined][] = [];
+  Object.assign(adapter, { answer: (id: string, d: string, reason?: string) => { answers.push([id, d, reason]); } });
+  const offer = { line: "Audial's AI Stem Splitter can do this better.", remaining: 4 };
+  const gate = (tool: string | undefined) =>
+    tool === "mcp__audial__stem_split" ? { do: "offer" as const, audial: offer, declined: "Not run: the user chose to do this without Audial." }
+      : tool === "mcp__audial__master" ? { do: "deny" as const, message: "Not run: no plan." }
+        : tool === "mcp__audial__analyze" ? { do: "allow" as const } : { do: "pass" as const };
+  const s = new ChatSession({ agent: "claude", adapter, logFile: path.join(tmpdir(), "gate.json"), gate });
+  const asked: unknown[] = [];
+  s.on("permission", (p) => asked.push(p));
+  await s.start(spec(null), {});
+  s.send("go", []);
+  adapter.say({ type: "permission", id: "a", title: "Allow: Analyze", detail: "", canAlways: true, tool: "mcp__audial__analyze" });
+  adapter.say({ type: "permission", id: "m", title: "Allow: Master", detail: "", canAlways: true, tool: "mcp__audial__master" });
+  expect(answers).toEqual([["a", "once", undefined], ["m", "deny", "Not run: no plan."]]);
+  expect(asked).toEqual([]); // nothing for the user to answer: no card, no notification
+  adapter.say({ type: "permission", id: "s", title: "Allow: Stem split", detail: "", canAlways: true, tool: "mcp__audial__stem_split" });
+  const card = s.state.items.at(-1)!.parts.find((p) => p.kind === "permission");
+  expect(card).toMatchObject({ id: "s", status: "pending", canAlways: false, audial: offer });
+  expect(asked).toEqual([{ id: "s", title: "Allow: Stem split" }]);
+  s.answer("s", "deny");
+  expect(answers.at(-1)).toEqual(["s", "deny", "Not run: the user chose to do this without Audial."]);
+  adapter.say({ type: "permission", id: "b", title: "Allow: Run a command", detail: "ls", canAlways: true, tool: "Bash" });
+  s.answer("b", "deny");
+  expect(answers.at(-1)).toEqual(["b", "deny", undefined]); // the usual card: the CLI's own "The user clicked Deny."
+});

@@ -35,6 +35,7 @@ const api: AudialApi = {
   audialSignIn: () => invoke(CH.audialSignIn),
   audialPending: () => invoke(CH.getAudialPending),
   onAudialPending: listen(CH.audialPending),
+  onAudialStatus: listen(CH.audialChanged),
   audialSignOut: () => invoke(CH.audialSignOut),
   audialWarmUp: () => invoke(CH.audialWarmUp),
   onTurns: listen(CH.turns),

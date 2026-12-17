@@ -38,6 +38,8 @@ import { AgentRunner } from "./runner";
 import { peekWorkspace, recordFilePath, setIdentityAction } from "./workspace";
 import { alignCandidates, coalesced } from "./live/align";
 import { loadSettings, mergeSettings, saveSettings } from "./settings";
+import { audialGate, audialJobOf, DECLINED, tipDue } from "./audial/gate";
+import { audialBetter } from "../shared/audialTools";
 import { applyAppearance } from "./appearance";
 import { loginShellEnv, resetShellEnvCache } from "./shellenv";
 import { nodePtyFactory } from "./terminal/nodepty";
@@ -100,6 +102,11 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   const notices = new Notices();
   let audial: AudialStatus = { signedIn: false };
   let planNoticeShown = false;
+  let audialKnown = false; // until Audial first answers about the account, its jobs aren't held back
+  // The quieter note that Audial can do a job better. pending: the job the assistant was turned away from in this reply,
+  // named when the reply ends (audial/gate.ts says how often). jobThisTurn: an Audial job came up in this reply, so the
+  // runs left may have changed: ask Audial again when it ends.
+  const tip = { pending: null as string | null, shownThisRun: false, jobThisTurn: false };
   let runner: AgentRunner;
   let usage: UsageHooks | undefined; // set once the runner exists (a hook can't arrive before an assistant starts)
   let launchedAt = Date.now();
@@ -107,11 +114,38 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   const audialCheck = async () => {
     const was = audial.signedIn;
     audial = await audialStatus(APP_VERSION);
+    audialKnown = true;
+    send(CH.audialChanged, audial);
     if (audial.signedIn && audial.subscribed === false && audial.remaining === 0 && !planNoticeShown) {
       planNoticeShown = true;
       notices.add("audial-plan", "No Audial plan and no free runs left.");
     }
     if (was && !audial.signedIn && audial.error === "signed-out") notices.add("audial-signed-out", "You're signed out of Audial.");
+  };
+
+  // At a chat reply's end (an Audial-only turn never reaches the turn tracker's end: it changed nothing in Live).
+  const showTip = () => {
+    const tool = tip.pending;
+    tip.pending = null;
+    // One note about Audial at a time: the tip takes the place of the plan note if that's still up; once the user
+    // has closed a note about Audial, none comes back this run.
+    const planUp = notices.list.some((n) => n.kind === "audial-plan");
+    const hadOne = tip.shownThisRun || (planNoticeShown && !planUp);
+    if (!tool || !tipDue(tool, { shownThisRun: hadOne, off: settings.audialTips === false, last: settings.audialTipsShown ?? {} }, Date.now())) return;
+    tip.shownThisRun = true;
+    planNoticeShown = true;
+    notices.dismiss("audial-plan");
+    settings = mergeSettings(settings, { audialTipsShown: { ...settings.audialTipsShown, [tool]: Date.now() } });
+    saveSettings(settings);
+    notices.add("audial-tip", audialBetter(tool));
+  };
+
+  const withTip = (s: ChatSession) => {
+    s.on("turn-end", () => {
+      showTip();
+      if (tip.jobThisTurn) { tip.jobThisTurn = false; void audialCheck(); }
+    });
+    return s;
   };
 
   const turns = new TurnTracker({ live, agent: () => runner?.agent ?? settings.agent ?? "claude",
@@ -182,12 +216,23 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     turns,
     agent: () => settings.agent,
     style: () => settings.chatStyle,
-    chat: (agent, logFile) => new ChatSession({
+    chat: (agent, logFile) => withTip(new ChatSession({
       agent, logFile, context: chatContextFor(agent, live, turns, mirror),
       // A message read mid-reply gets only the [Live] line (Claude Code's from its prompt hook).
       steerContext: agent === "claude" ? undefined : () => liveContextText(live.state),
       adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION) : new OpenCodeChat(),
-    }),
+      // Audial's jobs, for a user without a plan (audial/gate.ts).
+      gate: (raw) => {
+        const tool = audialJobOf(raw, manifest);
+        if (!tool) return { do: "pass" };
+        tip.jobThisTurn = true;
+        const g = audialGate(tool, manifest.audial[tool], audial, settings.freedom, { known: audialKnown });
+        if (g.do !== "pass" && g.do !== "allow") log.step("audial", `${tool}: ${g.do === "offer" ? "offered a free run" : "done without Audial"}`);
+        if (g.do === "deny") { if (g.tip) tip.pending = tool; return { do: "deny", message: g.message }; }
+        if (g.do === "offer") return { ...g, declined: DECLINED };
+        return g;
+      },
+    })),
     configDir: (ws) => path.join(p.agentConfig, ws.id),
   });
   // Usage data (TELEMETRY.md): nothing is sent unless the user chose to share.

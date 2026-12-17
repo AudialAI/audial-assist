@@ -172,12 +172,12 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
     this.write({ type: "control_request", request_id: this.nextId("int"), request: { subtype: "interrupt" } });
   }
 
-  answer(permissionId: string, decision: ChatDecision): void {
+  answer(permissionId: string, decision: ChatDecision, reason?: string): void {
     const p = this.permissions.get(permissionId);
     if (!p) return;
     this.permissions.delete(permissionId);
     if (decision === "deny") {
-      this.respond(permissionId, { behavior: "deny", message: "The user clicked Deny." });
+      this.respond(permissionId, { behavior: "deny", message: reason ?? "The user clicked Deny." });
       this.emit("event", { type: "permission-done", id: permissionId, status: "denied" } satisfies ChatEvent);
       return;
     }
@@ -329,7 +329,7 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
       return;
     }
     this.permissions.set(requestId, { input, key });
-    this.emitEvent({ type: "permission", id: requestId, title: `Allow: ${toolTitle(name)}`, detail: toolDetail(name, input), canAlways: true });
+    this.emitEvent({ type: "permission", id: requestId, title: `Allow: ${toolTitle(name)}`, detail: toolDetail(name, input), canAlways: true, tool: name });
   }
 
   private cancelled(requestId: string): void {
