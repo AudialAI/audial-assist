@@ -42,7 +42,7 @@ export function uvPath(): string {
 export function wheelPath(): string {
   const dir = path.join(resourcesDir(), "python");
   const wheels = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^audial_live-.*\.whl$/.test(f)).sort() : [];
-  return path.join(dir, wheels.at(-1) ?? "audial_live-0.1.8-py3-none-any.whl");
+  return path.join(dir, wheels.at(-1) ?? "audial_live-0.1.9-py3-none-any.whl");
 }
 
 export function hookScript(): string {

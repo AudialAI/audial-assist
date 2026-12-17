@@ -7,7 +7,7 @@ tools, and a tool call takes about 10 ms.
 
 ## What the plugin adds
 
-- **The audial-live MCP server.** Claude starts it on your computer with `uvx audial-live==0.1.8`. It controls Live
+- **The audial-live MCP server.** Claude starts it on your computer with `uvx audial-live==0.1.9`. It controls Live
   through the Audial control surface, a small script that runs inside Live.
 - **Two skills.** `ableton-live` tells Claude how to work in a set: read it first, do a whole job in one call, and
   ask before deleting or overwriting your work. `live-setup` walks you through installing and switching on the
@@ -38,7 +38,7 @@ No Audial account is needed.
 2. **Install the control surface into Live**, once, from a terminal:
 
    ```
-   uvx audial-live==0.1.8 install
+   uvx audial-live==0.1.9 install
    ```
 
    This copies the Audial script into the Remote Scripts folder of Live's User Library (by default
@@ -72,7 +72,7 @@ Open a new Live Set and ask, for example:
 - **Nothing is sent to Audial** or anywhere else, and the plugin collects no usage data. The server talks only to
   Live on your computer, over a local connection (127.0.0.1, ports 9890 to 9899) that accepts only the token Live
   writes to `~/.audial/live/session.json`, a file only you can read.
-- **Downloads:** the first time Claude starts the server, uv downloads audial-live 0.1.8 and its dependencies
+- **Downloads:** the first time Claude starts the server, uv downloads audial-live 0.1.9 and its dependencies
   (mcp, pydantic, mido, soundfile, numpy) from PyPI, and a Python build if you don't have Python 3.10 or later.
 - **Your Live Set:** Claude can read and change the open set, including anything in Live's object model through
   the `live_api` and `run_batch` tools. Treat Claude as having full control of the open set while the control
