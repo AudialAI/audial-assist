@@ -5,7 +5,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import type { Attached } from "../../shared/attach";
-import { applyChatEvent, emptyChat, settledItems, type ChatDecision, type ChatEvent, type ChatInput, type ChatItem, type ChatModel, type ChatState } from "../../shared/chat";
+import { applyChatEvent, emptyChat, settledItems, type AudialOffer, type ChatDecision, type ChatEvent, type ChatInput, type ChatItem, type ChatModel, type ChatState } from "../../shared/chat";
 import type { AgentId, LaunchSpec, Speed } from "../../shared/types";
 import type { ChatAdapter, ToolServer } from "./adapter";
 import { imageMime } from "./util";
@@ -17,6 +17,14 @@ import { quotePath } from "../../shared/attach";
  */
 /** What goes before a message: text, or text plus `sent`, called once the message has really gone. */
 export type ChatContext = string | { text: string; sent?: () => void };
+
+/**
+ * The app's own say on a permission request, by the tool it is about: the usual card (pass), an answer without one,
+ * or the card that offers one of Audial's jobs to a user without a plan (`declined`: what the assistant is told if the
+ * user turns it down). See main/audial/gate.ts.
+ */
+export type PermissionGate = (tool: string | undefined) =>
+  | { do: "pass" } | { do: "allow" } | { do: "deny"; message: string } | { do: "offer"; audial: AudialOffer; declined: string };
 
 /** A message sent while a reply runs. steered: handed to the assistant, which reads it after its current step. */
 interface Waiting { id: string; at: number; text: string; files: Attached[]; steered: boolean }
@@ -38,6 +46,9 @@ export class ChatSession extends EventEmitter {
   private readonly now: () => number;
   private readonly context?: () => ChatContext | Promise<ChatContext>;
   private readonly steerContext?: () => string;
+  private readonly gate?: PermissionGate;
+  /** Offers on screen: what the assistant is told if the user turns each down. */
+  private readonly declined = new Map<string, string>();
   /** A message waiting for its context (Live's changes) before it goes; Stop cancels it. */
   private waiting: object | null = null;
   /** Messages sent while a reply runs, oldest first, until the assistant reads them or they are taken back. */
@@ -51,13 +62,14 @@ export class ChatSession extends EventEmitter {
    */
   constructor(opts: {
     agent: AgentId; adapter: ChatAdapter; logFile: string; now?: () => number;
-    context?: () => ChatContext | Promise<ChatContext>; steerContext?: () => string;
+    context?: () => ChatContext | Promise<ChatContext>; steerContext?: () => string; gate?: PermissionGate;
   }) {
     super();
     this.agent = opts.agent;
     this.adapter = opts.adapter;
     this.logFile = opts.logFile;
     this.now = opts.now ?? Date.now;
+    this.gate = opts.gate;
     this.context = opts.context;
     this.steerContext = opts.steerContext;
   }
@@ -96,8 +108,18 @@ export class ChatSession extends EventEmitter {
     await this.adapter.start(spec, baseEnv);
   }
 
-  private onEvent(e: ChatEvent): void {
-    if (this.dead && e.type !== "turn-end") return;
+  private onEvent(ev: ChatEvent): void {
+    if (this.dead && ev.type !== "turn-end") return;
+    let e = ev;
+    if (e.type === "permission" && this.gate) {
+      const g = this.gate(e.tool);
+      if (g.do === "allow") return this.adapter.answer(e.id, "once");
+      if (g.do === "deny") return this.adapter.answer(e.id, "deny", g.message);
+      if (g.do === "offer") {
+        this.declined.set(e.id, g.declined);
+        e = { ...e, audial: g.audial, canAlways: false };
+      }
+    }
     this.apply(e);
     if (e.type === "permission") this.emit("permission", { id: e.id, title: e.title });
     if (e.type === "turn-end") {
@@ -310,7 +332,11 @@ export class ChatSession extends EventEmitter {
     }
     this.adapter.interrupt();
   }
-  answer(id: string, d: ChatDecision): void { this.adapter.answer(id, d); }
+  answer(id: string, d: ChatDecision): void {
+    const reason = d === "deny" ? this.declined.get(id) : undefined;
+    this.declined.delete(id);
+    this.adapter.answer(id, d, reason);
+  }
   models(): Promise<ChatModel[]> { return this.adapter.models(); }
   async setModel(id: string): Promise<void> {
     await this.adapter.setModel(id);

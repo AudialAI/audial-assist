@@ -158,6 +158,10 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       {audial?.signedIn
         ? <button className="btn-quiet" onClick={async () => setAudial(await window.audial.audialSignOut())}>Sign this computer out of Audial</button>
         : <button className="btn-quiet" onClick={async () => setAudial(await window.audial.audialSignIn())}>Sign in to Audial</button>}
+      <label className="check">
+        <input type="checkbox" checked={s.audialTips !== false} onChange={(e) => void save({ audialTips: e.target.checked })} />
+        Tell me when one of Audial's tools can do a job better
+      </label>
       <AudialCode />
       <UsageSettings />
       <UpdateSettings />

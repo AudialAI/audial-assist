@@ -331,3 +331,22 @@ test("opencode chat style: serve on 127.0.0.1 with a config folder without the p
   expect(json(s, "opencode.json").instructions).toHaveLength(1);
   expect(s.chat).toEqual({ resumeId: null, title: "Sunrise", speed: "thorough" });
 });
+
+test("in the chat view every Audial job goes to the app first, whatever the freedom; the account tools don't", () => {
+  for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+    const cl = json(buildLaunch(ctx("claude", { freedom, style: "chat" })), "claude-settings.json").permissions;
+    expect(cl.ask).toContain("mcp__audial__stem_split");
+    expect(cl.ask).toContain("mcp__audial__vox2vox");
+    expect(cl.allow).not.toContain("mcp__audial__stem_split");
+    expect(cl.allow).toContain("mcp__audial__account");
+    const cx = codexConfig(buildLaunch(ctx("codex", { freedom, style: "chat" }))) as any;
+    const rule = (t: string) => cx.mcp_servers.audial.tools?.[t]?.approval_mode ?? cx.mcp_servers.audial.default_tools_approval_mode;
+    expect(rule("stem_split")).toBe("prompt");
+    expect(rule("account")).toBe("approve");
+    const oc = json(buildLaunch(ctx("opencode", { freedom, style: "chat" })), "opencode.json");
+    expect(oc.permission.audial_stem_split).toBe("ask");
+    expect(oc.permission.audial_account).toBe("allow");
+  }
+  // Claude Code honours an ask rule even in bypassPermissions ("Never ask"): code.claude.com/docs/en/permission-modes.
+  expect(buildLaunch(ctx("claude", { freedom: "never", style: "chat" })).args).toContain("bypassPermissions");
+});

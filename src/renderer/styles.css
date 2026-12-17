@@ -149,6 +149,8 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .card .summary { overflow-wrap: anywhere; margin-top: 2px; }
 .notice { background: var(--c-warning-bg); color: var(--c-warning); border: 0; border-radius: 0; padding: 8px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .notice span { flex-basis: 100%; }
+/* A suggestion, not a warning: Audial can do a job better (main/audial/gate.ts). */
+.notice.audial-tip { background: var(--c-card); color: var(--c-fg); border-left: 3px solid var(--c-brand-green); }
 .exports { display: grid; gap: 8px; }
 .export audio { width: 100%; height: 28px; }
 .dialog { position: fixed; top: 56px; right: 16px; width: 300px; max-height: calc(100vh - 72px); overflow-y: auto; background: var(--c-surface); border: 1px solid var(--c-line); border-radius: 0; padding: 14px; display: grid; gap: 8px; z-index: 10; }
@@ -279,6 +281,8 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 .perm-inline { flex: 1; min-width: 0; font: 12px/1.4 var(--mono); color: var(--c-fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .perm-detail { margin: 0; font: 12px/1.5 var(--mono); background: var(--c-surface); color: var(--c-fg); border: 0; border-radius: 0; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
 .perm-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.perm.audial-offer { background: var(--c-card); border-left: 3px solid var(--c-brand-green); }
+.perm.audial-offer .perm-icon { background: none; color: var(--c-logo); }
 .perm-status { flex: none; font-size: 12px; font-weight: 600; }
 .perm-status.allowed { color: var(--c-success); }
 .perm-status.denied { color: var(--c-danger); }

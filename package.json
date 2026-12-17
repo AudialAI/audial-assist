@@ -1,7 +1,7 @@
 {
   "name": "audial-assist",
   "productName": "Audial Assist",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "The AI assistant for your DAW (Ableton Live today): your own Claude Code, Codex or OpenCode beside Ableton Live, with Audial's tools built in.",
   "private": true,
   "license": "Apache-2.0",

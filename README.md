@@ -24,7 +24,8 @@ you for what you use, not Audial. One of:
   ([OpenRouter pricing](https://openrouter.ai/pricing), [free and local models](https://opencode.ai/docs/providers/)).
 
 Controlling Live is free. Audial's own tools run on your [Audial plan](https://audialmusic.ai/pricing), and you can
-try them with free runs.
+try them with free runs. Without a plan, the assistant asks before it spends a free run. When you'd rather not, or
+have none left, it does what it can with Live's own tools.
 
 ## What it does
 

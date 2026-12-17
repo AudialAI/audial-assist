@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { legacyPaths, paths, recordSessionsRoot } from "../../src/main/paths";
-import { loadSettings, saveSettings } from "../../src/main/settings";
+import { loadSettings, normaliseSettings, saveSettings } from "../../src/main/settings";
 import { tmpdir, WIN } from "./helpers";
 
 let home: string;
@@ -111,4 +111,12 @@ test("AUDIAL_ROOT moves only the sessions root (for the real-agent journey test)
   } finally {
     delete process.env.AUDIAL_ROOT;
   }
+});
+
+test("the Audial tip settings keep only well-formed values", () => {
+  expect(normaliseSettings({ audialTips: false, audialTipsShown: { stem_split: 5 } })).toMatchObject({ audialTips: false, audialTipsShown: { stem_split: 5 } });
+  const bad = normaliseSettings({ audialTips: "no", audialTipsShown: { stem_split: "yesterday" } });
+  expect(bad.audialTips).toBeUndefined();
+  expect(bad.audialTipsShown).toBeUndefined();
+  expect(normaliseSettings({ audialTipsShown: [1] }).audialTipsShown).toBeUndefined();
 });

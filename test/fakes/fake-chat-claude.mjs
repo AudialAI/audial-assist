@@ -130,6 +130,18 @@ export async function run(args) {
       if (await permission(name, { tracks: [1] }, toolId)) { toolResult(toolId, "deleted"); await say(["Done."]); }
       return result("success");
     }
+    // "stems": one of Audial's jobs, asked for like any tool the app routes to itself; a refusal's reason is the tool's output.
+    if (text === "stems") {
+      const name = "mcp__audial__stem_split";
+      const input = { file_path: "/Users/maya/Music/Song.wav" };
+      const toolId = toolUse(name, input);
+      const requestId = `perm-${toolId}`;
+      send({ type: "control_request", request_id: requestId, request: { subtype: "can_use_tool", tool_name: name, display_name: name, input, tool_use_id: toolId } });
+      const r = await wait(requestId);
+      if (r.behavior === "allow") { toolResult(toolId, "Saved 4 stems"); await say(["Split it with Audial."]); }
+      else { toolResult(toolId, String(r.message ?? ""), true); await say(["Live can't split stems on its own, so I left the song as it is."]); }
+      return result("success");
+    }
     if (text === "agent") {
       const taskId = toolUse("Task", { description: "look around" });
       parent = taskId;

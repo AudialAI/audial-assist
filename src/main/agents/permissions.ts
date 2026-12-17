@@ -1,4 +1,4 @@
-import type { Freedom, ToolKind, ToolManifest } from "../../shared/types";
+import type { ChatStyle, Freedom, ToolKind, ToolManifest } from "../../shared/types";
 
 /** Whether a Live or Audial tool runs without asking. Shell, file and web permissions are left to each CLI. */
 export function approvalFor(kind: ToolKind, freedom: Freedom): "allow" | "ask" {
@@ -9,11 +9,26 @@ export function approvalFor(kind: ToolKind, freedom: Freedom): "allow" | "ask" {
 
 export const SERVER_NAMES = { live: "audial-live", audial: "audial" } as const;
 
+/** One of Audial's jobs: a tool that uploads a file or starts a run. Signing in and reading the account aren't. */
+export function isAudialJob(tool: string, kind: ToolKind): boolean {
+  return kind === "write" && tool !== "sign_in";
+}
+
+/**
+ * The rule a CLI gets for a tool. In the chat view every Audial job goes to the app, which decides each call when it
+ * comes, by the user's Audial plan at that moment (main/audial/gate.ts): a subscriber's run as their choice of
+ * freedom says. The terminal view has no such card, so there the user's choice stands.
+ */
+export function ruleFor(server: "live" | "audial", tool: string, kind: ToolKind, freedom: Freedom, style: ChatStyle | undefined): "allow" | "ask" {
+  if (server === "audial" && style === "chat" && isAudialJob(tool, kind)) return "ask";
+  return approvalFor(kind, freedom);
+}
+
 /** Every tool as [server name, tool name, allow|ask]. */
-export function toolRules(manifest: ToolManifest, freedom: Freedom): [string, string, "allow" | "ask"][] {
+export function toolRules(manifest: ToolManifest, freedom: Freedom, style?: ChatStyle): [string, string, "allow" | "ask"][] {
   const out: [string, string, "allow" | "ask"][] = [];
   for (const key of ["live", "audial"] as const) {
-    for (const [tool, kind] of Object.entries(manifest[key])) out.push([SERVER_NAMES[key], tool, approvalFor(kind, freedom)]);
+    for (const [tool, kind] of Object.entries(manifest[key])) out.push([SERVER_NAMES[key], tool, ruleFor(key, tool, kind, freedom, style)]);
   }
   return out;
 }

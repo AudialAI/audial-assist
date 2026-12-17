@@ -269,7 +269,8 @@ export class OpenCodeChat extends EventEmitter implements ChatAdapter {
     this.pending.add(p.id);
     const what = p.permission === "bash" ? "Run a command" : toolLabel(String(p.permission ?? ""));
     const patterns: string[] = Array.isArray(p.patterns) ? p.patterns : [];
-    this.emitEvent({ type: "permission", id: p.id, title: "Allow: " + what, detail: p.metadata?.command ?? patterns.join(", "), canAlways: true });
+    this.emitEvent({ type: "permission", id: p.id, title: "Allow: " + what, detail: p.metadata?.command ?? patterns.join(", "), canAlways: true,
+      tool: String(p.permission ?? "") });
   }
 
   /** The question tool has no card here yet: turn it down, so the turn goes on (or ends) instead of hanging. */
@@ -438,9 +439,9 @@ export class OpenCodeChat extends EventEmitter implements ChatAdapter {
     }
   }
 
-  answer(permissionId: string, decision: ChatDecision): void {
+  answer(permissionId: string, decision: ChatDecision, reason?: string): void {
     if (!this.pending.delete(permissionId)) return;
-    const body = decision === "deny" ? { reply: "reject", message: "The user clicked Deny." } : { reply: decision };
+    const body = decision === "deny" ? { reply: "reject", message: reason ?? "The user clicked Deny." } : { reply: decision };
     void this.call("POST", `/permission/${encodeURIComponent(permissionId)}/reply`, body).then(
       (res) => { if (!res.ok) throw new Error(String(res.status)); },
     ).catch(() => {

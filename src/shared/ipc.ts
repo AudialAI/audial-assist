@@ -31,6 +31,7 @@ export const CH = {
   audialSignOut: "audial:sign-out",
   audialWarmUp: "audial:warm-up",
   audialPending: "audial:pending",
+  audialChanged: "audial:changed",
   getAudialPending: "audial:pending-get",
   turns: "turns:changed",
   undoTurn: "turns:undo",
@@ -112,6 +113,8 @@ export interface AudialApi {
   /** A sign-in waiting in the browser (its code), or null. */
   audialPending(): Promise<AudialPending | null>;
   onAudialPending(fn: (p: AudialPending | null) => void): () => void;
+  /** The account, each time the app asks Audial again (after a reply that used one of its tools, for one). */
+  onAudialStatus(fn: (s: AudialStatus) => void): () => void;
   onTurns(fn: (turns: Turn[], undoableId: string | null) => void): () => void;
   undoTurn(): Promise<{ ok: true } | { ok: false; message: string }>;
   onNotices(fn: (n: Notice[]) => void): () => void;

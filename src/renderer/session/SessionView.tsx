@@ -60,6 +60,7 @@ export function SessionView({ settings }: { settings: Settings }) {
       window.audial.onLiveState(setLive),
       window.audial.onTurns((t, u) => { setTurns(t); setUndoable(u); }),
       window.audial.onNotices(setNotices),
+      window.audial.onAudialStatus(setAudial),
     ];
     return () => offs.forEach((f) => f());
   }, []);
@@ -106,7 +107,7 @@ export function SessionView({ settings }: { settings: Settings }) {
         </div>
         <div className={panelOpen ? "panel-wrap" : "panel-wrap closed"}>
           <aside className="panel" id="side-panel" aria-label="Side panel">
-            {notices.map((n) => <NoticeCard key={n.id} n={n} signIn={signIn} />)}
+            {notices.map((n) => <NoticeCard key={n.id} n={n} signIn={signIn} signedIn={audial.signedIn} />)}
             <section>
               <h4>Quick actions</h4>
               <QuickActions audial={audial} paste={paste} signIn={() => void signIn()} live={live} />
@@ -144,7 +145,7 @@ export function pasteToAgent(t: string): void {
   window.dispatchEvent(new CustomEvent("audial-paste", { detail: t.replace(/[\r\n]+$/, "") }));
 }
 
-function NoticeCard({ n, signIn }: { n: Notice; signIn: () => Promise<void> }) {
+function NoticeCard({ n, signIn, signedIn }: { n: Notice; signIn: () => Promise<void>; signedIn: boolean }) {
   const [busy, setBusy] = useState(false);
   const reconnect = () => { setBusy(true); void window.audial.reconnectTools().finally(() => setBusy(false)); };
   return (
@@ -153,6 +154,12 @@ function NoticeCard({ n, signIn }: { n: Notice; signIn: () => Promise<void> }) {
       {n.kind === "tools-failed" && <button className="btn-quiet" disabled={busy} onClick={reconnect}>{busy ? "Reconnecting…" : "Reconnect"}</button>}
       {n.kind === "audial-plan" && <button className="btn-quiet" onClick={() => void window.audial.openExternal(siteLink("/pricing", "plan-notice"))}>See plans</button>}
       {n.kind === "audial-signed-out" && <button className="btn-quiet" onClick={() => void signIn()}>Sign in again</button>}
+      {n.kind === "audial-tip" && <>
+        <button className="btn-quiet" onClick={() => void window.audial.openExternal(siteLink("/tools", "audial-tip"))}>See tools</button>
+        {!signedIn && <button className="btn-quiet" onClick={() => void signIn()}>Sign in</button>}
+        <button className="link" onClick={() => { void window.audial.saveSettings({ audialTips: false }); void window.audial.dismissNotice(n.id); }}>
+          Don't show these</button>
+      </>}
       {n.kind === "agent-exited" && <button className="btn-quiet" onClick={() => void window.audial.restartAgent()}>Restart</button>}
       <button className="link" onClick={() => void window.audial.dismissNotice(n.id)}>Dismiss</button>
     </div>

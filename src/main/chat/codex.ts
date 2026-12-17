@@ -339,7 +339,7 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     }
     const detail = (meta.tool_params_display ?? []).map((d: Json) => `${d.display_name ?? d.name}: ${d.value}`).join(", ");
     this.approvals.set(`codex-${id}`, { kind: "mcp", serverId: id, tool });
-    this.event({ type: "permission", id: `codex-${id}`, title: `Allow: ${toolLabel(meta.tool_name ?? "")}`, detail, canAlways: true });
+    this.event({ type: "permission", id: `codex-${id}`, title: `Allow: ${toolLabel(meta.tool_name ?? "")}`, detail, canAlways: true, tool });
   }
 
   // ---- notifications ----

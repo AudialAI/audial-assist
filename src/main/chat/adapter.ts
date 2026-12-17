@@ -28,8 +28,9 @@ export interface ChatAdapter extends NodeJS.EventEmitter {
   /** Optional: take back a message handed over with steer, if the assistant hasn't read it yet; true if taken back. */
   unsteer?(id: string): Promise<boolean>;
   interrupt(): void;
-  /** Unknown or already-answered ids are ignored. */
-  answer(permissionId: string, decision: ChatDecision): void;
+  /** Unknown or already-answered ids are ignored. `reason`: with "deny", what the assistant is told (where the CLI can
+   * pass it on; Codex can't, so its instructions say what a refusal means). */
+  answer(permissionId: string, decision: ChatDecision, reason?: string): void;
   models(): Promise<ChatModel[]>;
   setModel(id: string): Promise<void>;
   /** Fast or Thorough from the next message on: "applied", or "restart" when the CLI can only take it at launch (the

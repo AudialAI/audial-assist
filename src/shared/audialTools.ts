@@ -1,0 +1,26 @@
+// Audial's tools as the site names them (audialmusic.ai/tools), for the note that says Audial can do a job better.
+
+/** Each of Audial's jobs, as the note names it. */
+export const AUDIAL_TOOL_PAGES: Record<string, string> = {
+  stem_split: "AI Stem Splitter",
+  master: "AI Mastering",
+  generate_midi: "Audio to MIDI",
+  sound2vital: "Vital Preset Generator",
+  sound2serum: "Serum 2 Preset Generator",
+  vox2vox: "Vocal to Vocal",
+  mashup: "Mashup Maker",
+  text2vox: "Text to Vocal",
+  generate_music: "Text to Music",
+  generate_samples: "AI Sample Pack Generator",
+  analyze: "BPM and Key Finder",
+  segment: "Song Segmentation",
+  audio_features: "energy and danceability analysis",
+  tag_audio: "music tagging",
+  get_lyrics: "lyrics transcription",
+};
+
+/** "Audial's AI Stem Splitter can do this better." */
+export function audialBetter(tool: string): string {
+  const name = AUDIAL_TOOL_PAGES[tool];
+  return name ? `Audial's ${name} can do this better.` : "Audial can do this better.";
+}

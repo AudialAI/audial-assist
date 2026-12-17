@@ -95,7 +95,7 @@ describe("OpenCode chat adapter", () => {
     c.send({ text: "ask", images: [] });
     await until(() => events.some((e) => e.type === "permission"));
     expect(events).toContainEqual({ type: "tool", id: "call_1", name: "bash", title: "Run a command", detail: "ls", status: "running", output: undefined });
-    expect(events).toContainEqual({ type: "permission", id: "per_1", title: "Allow: Run a command", detail: "ls", canAlways: true });
+    expect(events).toContainEqual({ type: "permission", id: "per_1", title: "Allow: Run a command", detail: "ls", canAlways: true, tool: "bash" });
     c.answer("per_1", "once");
     await until(() => ended(events).length === 1);
     expect(events).toContainEqual({ type: "permission-done", id: "per_1", status: "allowed" });
@@ -104,7 +104,7 @@ describe("OpenCode chat adapter", () => {
   });
 
   it("a denied permission marks the tool denied", async () => {
-    const { spec } = setup();
+    const { spec, logFile } = setup();
     const { c, events } = make();
     await c.start(spec, {});
     c.send({ text: "ask", images: [] });
@@ -113,6 +113,18 @@ describe("OpenCode chat adapter", () => {
     await until(() => ended(events).length === 1);
     expect(events).toContainEqual({ type: "permission-done", id: "per_1", status: "denied" });
     expect(events.find((e) => e.type === "tool" && e.status === "denied")).toBeTruthy();
+    expect(fs.readFileSync(logFile + ".stdin", "utf8")).toContain("reply message: The user clicked Deny.");
+  });
+
+  it("a refusal with a reason tells the assistant the reason", async () => {
+    const { spec, logFile } = setup();
+    const { c, events } = make();
+    await c.start(spec, {});
+    c.send({ text: "ask", images: [] });
+    await until(() => events.some((e) => e.type === "permission"));
+    c.answer("per_1", "deny", "Not run: the user chose to do this without Audial.");
+    await until(() => ended(events).length === 1);
+    expect(fs.readFileSync(logFile + ".stdin", "utf8")).toContain("reply message: Not run: the user chose to do this without Audial.");
   });
 
   it("interrupt ends the turn as stopped", async () => {
@@ -145,7 +157,7 @@ describe("OpenCode chat adapter", () => {
     await c.start(spec, {});
     c.send({ text: "task", images: [] });
     await until(() => events.some((e) => e.type === "permission"));
-    expect(events).toContainEqual({ type: "permission", id: "per_2", title: "Allow: Run a command", detail: "pwd", canAlways: true });
+    expect(events).toContainEqual({ type: "permission", id: "per_2", title: "Allow: Run a command", detail: "pwd", canAlways: true, tool: "bash" });
     c.answer("per_2", "once");
     await until(() => ended(events).length === 1);
     expect(events).toContainEqual({ type: "permission-done", id: "per_2", status: "allowed" });
