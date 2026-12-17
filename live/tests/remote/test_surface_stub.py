@@ -56,6 +56,13 @@ def test_surface_loads_and_serves(tmp_path, monkeypatch):
     surface_mod = importlib.import_module("audial_live.remote_script.Audial.surface")
     importlib.reload(surface_mod)
     pkg = importlib.import_module("audial_live.remote_script.Audial")
+    # A starting surface asks the launcher to open Audial Assist, which reads the real ~/.audial/live/open-app.json and
+    # runs `open -g -b <bundle id>`. Here it must only be asked: the real one opened the app on the developer's computer
+    # every time the tests ran.
+    from audial_live.remote_script.Audial import launcher
+
+    asked = []
+    monkeypatch.setattr(launcher, "open_app_if_requested", lambda *a, **kw: asked.append(True) or False)
     c_instance = types.SimpleNamespace(song=lambda: song)
     # Core picks ports 9890-9899 by default; use a private range for the test
     orig = core_mod.Core.__init__
@@ -69,6 +76,7 @@ def test_surface_loads_and_serves(tmp_path, monkeypatch):
     surf = pkg.create_instance(c_instance)
     try:
         assert surf._core is not None, surf.logged
+        assert asked == [True]  # the surface asks once, at start
         assert surf._core.features.get("timer") == "1 ms"
         sess = json.loads((tmp_path / "s.json").read_text())
         client = LiveClient(tmp_path / "s.json", timeout_s=5)
