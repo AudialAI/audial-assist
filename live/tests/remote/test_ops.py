@@ -120,6 +120,26 @@ def test_audio_import_unwarped_full_length(stack, tmp_path):
     assert e.value.code == "BAD_ARGS"
 
 
+
+def test_convert_refuses_a_second_conversion_while_live_is_still_working(stack, tmp_path):
+    s, c = stack.song, stack.client
+    s.create_audio_track(-1)
+    wav = write_wav(str(tmp_path / "vox.wav"), seconds=4.0)
+    c.call("audio.import", track=0, file=wav, position=0.0)
+    conv = stack.live.Conversions
+    conv.delay_ticks = 10 ** 9  # Live never finishes within the wait
+    with pytest.raises(LiveError) as e:
+        c.call("convert", kind="audio_to_midi_melody", clip={"track": 0, "arrangement": 0}, timeout_s=0.2)
+    assert e.value.code == "TIMEOUT" and "Don't convert again" in e.value.message
+    with pytest.raises(LiveError) as e:
+        c.call("convert", kind="audio_to_midi_drums", clip={"track": 0, "arrangement": 0})
+    assert e.value.code == "BUSY" and "still working" in e.value.message
+    assert len(conv.calls) == 1  # the second conversion never reached Live
+    s.create_midi_track(-1)  # the first one's track arrived: converting is allowed again
+    conv.delay_ticks = 1
+    out = c.call("convert", kind="audio_to_midi_drums", clip={"track": 0, "arrangement": 0})
+    assert out["new_tracks"] == 1 and len(conv.calls) == 2
+
 def test_params_by_name_and_display(stack):
     s, c = stack.song, stack.client
     t = s.create_midi_track(-1)
@@ -197,7 +217,7 @@ def test_dev_stats(stack):
     c.call_many([("ping", {})] * 10)
     st = c.call("dev.stats")
     assert st["tick_intervals_s"]["timer"]["n"] > 0
-    assert st["script_version"] == "0.1.9"
+    assert st["script_version"] == "0.1.10"
 
 
 def test_device_load_native_then_browser(stack):

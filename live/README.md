@@ -76,7 +76,11 @@ Notes on behaviour:
   are disarmed and a recorder is selected meanwhile, so nothing records over your clips; several stems record in
   one pass; temporary
   tracks are removed and settings restored. Stems export correctly while other tracks are soloed (the recorders
-  join the solo for the export). `export_clip_audio` writes an audio clip's file region instantly.
+  join the solo for the export). `export_clip_audio` writes an audio clip's file region instantly, or just some bars
+  of it (`start_bar` / `end_bar`, warped clips included).
+- **Placing part of a file** (`import_audio` with `end_bar`, `from_seconds` or `like_clip`): cuts the bars asked for
+  to a WAV beside the file, places it, and follows a reference clip's warp with a marker at every bar line. It reads
+  back where the clip landed; one that didn't land as asked is muted and comes back with a `warning`.
 - **Arrangement time edits** (`arrangement_time`: delete / duplicate / insert silence) move clips on every track as
   one undo step; Live's API has no time-edit calls of its own. Edit points must fall between clips (the API can't
   split a clip); track automation and locators stay where they are.

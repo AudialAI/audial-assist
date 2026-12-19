@@ -262,6 +262,8 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 @keyframes spin { to { transform: rotate(360deg); } }
 .tool-title { flex: none; font-weight: 500; color: var(--c-fg); }
 .tool-detail { flex: 1; min-width: 0; font: 12px/1.4 var(--mono); color: var(--c-fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tool-elapsed { flex: none; margin-left: auto; font-size: 12px; color: var(--c-fg-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tool-elapsed + .tool-chevron { margin-left: 0; }
 .tool-chevron { margin-left: auto; flex: none; display: inline-grid; color: var(--c-fg-muted); transition: transform .15s; }
 .tool.open .tool-chevron { transform: rotate(90deg); }
 .tool-body { padding: 0 12px 12px; display: grid; gap: 8px; }

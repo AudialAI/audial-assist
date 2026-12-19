@@ -187,13 +187,15 @@ def _track_row(ctx, t, i, index_of, inc):
     if "clips" in inc:
         try:
             d["session"] = [
-                {"slot": j, "name": s.clip.name, "length": s.clip.length, "playing": bool(s.clip.is_playing)}
+                dict({"slot": j, "name": s.clip.name, "length": s.clip.length, "playing": bool(s.clip.is_playing)},
+                     **({"muted": True} if _safe_bool(lambda s=s: s.clip.muted) else {}))
                 for j, s in enumerate(t.clip_slots) if s.has_clip
             ]
         except Exception:
             pass
-        try:
-            d["arrangement"] = [[c.start_time, c.end_time, c.name] for c in t.arrangement_clips]
+        try:  # a deactivated clip gets a fourth item, "muted": it is there but doesn't play
+            d["arrangement"] = [[c.start_time, c.end_time, c.name] + (["muted"] if _safe_bool(lambda c=c: c.muted)
+                                                                      else []) for c in t.arrangement_clips]
         except Exception:
             pass
     if "routing" in inc:
@@ -271,10 +273,20 @@ def op_clip_info(ctx, a):
     d = _clip_info(ctx, c)
     if a.get("warp_markers"):
         try:
-            d["warp_markers"] = [{"beat": m.beat_time, "sample": m.sample_time} for m in c.warp_markers]
+            d["warp_markers"] = _warp_rows(c)
         except Exception:
             pass
     return d
+
+
+SHADOW_GAP = 0.03125  # Live lists a hidden "shadow" marker 1/32 beat after the last real one; it can't be deleted
+
+
+def _warp_rows(c):
+    rows = [{"beat": m.beat_time, "sample": m.sample_time} for m in c.warp_markers]
+    if len(rows) >= 2 and abs(rows[-1]["beat"] - rows[-2]["beat"] - SHADOW_GAP) < 1e-6:
+        rows[-1]["shadow"] = True
+    return rows
 
 
 def _clip(ctx, v):

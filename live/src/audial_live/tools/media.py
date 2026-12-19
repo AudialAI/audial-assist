@@ -10,10 +10,10 @@ import anyio
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from audial_live import audio_io
+from audial_live import audio_io, placement
 from audial_live.client import LiveError
 from audial_live.midi_io import MidiTrack, read_midi, write_midi
-from audial_live.tools._common import WRITE, Bar, Beat, TrackRef, drop_none, guarded
+from audial_live.tools._common import WRITE, Bar, Beat, ClipRef, TrackRef, drop_none, guarded
 from audial_live.tools.tracks import track_steps
 
 EXPORT_PREFIX = "Audial export"
@@ -84,11 +84,25 @@ def register(mcp, live):
         gap_bars: Annotated[float, Field(ge=0, description="Space between files on one track")] = 1.0,
         slot: Annotated[int | None, Field(description="Session slot instead of the arrangement")] = None,
         group: Annotated[str | None, Field(description="Put the new tracks in a new group with this name")] = None,
+        end_bar: Annotated[float | None, Field(description="Song bar where the clip stops (one file)")] = None,
+        end_beat: Beat = None,
+        like_clip: Annotated[ClipRef | None, Field(description=(
+            "An arrangement audio clip this file was made from (e.g. its stem): the new clip plays the same moment "
+            "at every beat, following that clip's warp. bar / end_bar default to its start and end"))] = None,
+        from_seconds: Annotated[float | None, Field(ge=0, description="Start this far into the file")] = None,
     ) -> dict:
         """Put audio files onto tracks — new tracks (named after the files) or one existing track — in the
-        arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file."""
+        arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file.
+
+        With end_bar, like_clip or from_seconds: places just that part of one file (cut to a WAV beside it) and
+        reads back where it landed; a clip that didn't land as asked is muted, with a `warning`."""
         L = live()
         paths = _check_files(files)
+        if like_clip is not None or end_bar is not None or end_beat is not None or from_seconds is not None:
+            if len(paths) != 1 or slot is not None or group:
+                raise LiveError("BAD_ARGS", "end_bar, like_clip and from_seconds place one file in the arrangement "
+                                            "(no slot or group)")
+            return _place_span(L, paths[0], track, bar, beat, end_bar, end_beat, like_clip, from_seconds, warp)
         start = L.to_beats(bar, beat, 0.0)
         tempo = L.song()["tempo"]
         bpb = L.beats_per_bar()
@@ -290,10 +304,18 @@ def register(mcp, live):
         clip: Annotated[dict[str, Any], Field(description="An audio clip spec")],
         file: Annotated[str, Field(description="Absolute .wav / .aif / .flac path")],
         bit_depth: Literal["16", "24", "32", "float"] = "24",
+        start_bar: Annotated[float | None, Field(description="Only from this song bar (arrangement clip)")] = None,
+        end_bar: Annotated[float | None, Field(description="Only up to this song bar")] = None,
+        start_beat: Beat = None,
+        end_beat: Beat = None,
     ) -> dict:
-        """Write the part of the audio file an audio clip plays (its start to end markers), instantly, without
-        playback. Clip gain, warping, pitch and devices are not applied — use export_audio for that."""
+        """Write the part of the audio file an audio clip plays (its start to end markers, or just start_bar to
+        end_bar of the song), instantly, without playback. Clip gain, warping, pitch and devices are not applied —
+        use export_audio for that. With a range, `bpm` is the excerpt's own tempo in the file: pass it to
+        Audial's generate_midi, and import the MIDI at start_bar."""
         L = live()
+        if any(v is not None for v in (start_bar, end_bar, start_beat, end_beat)):
+            return _export_span(L, clip, file, bit_depth, start_bar, end_bar, start_beat, end_beat)
         src = L.call("audio.clip_source", clip=L.clip_spec(clip), sample_times=True)
         sr = src.get("sample_rate") or audio_io.info(src["file_path"])["sample_rate"]
         if src.get("warping"):
@@ -345,6 +367,92 @@ async def _render(ctx, L, file, tracks, start_bar, end_bar, start_beat, end_beat
         return _export_finish(L, plan, bit_depth, result.get("error"))
 
     return await anyio.to_thread.run_sync(finish)
+
+
+def _span_file(path: Path, L, span) -> Path:
+    """Where a placed part of `path` is written: beside it, named after the bars it covers."""
+    a, b = L.to_bar(span.start), L.to_bar(span.end)
+    return path.with_name(f"{path.stem} bar {a:g} to {b:g}.wav")
+
+
+def _place_span(L, path: Path, track, bar, beat, end_bar, end_beat, like_clip, from_seconds, warp) -> dict:
+    tempo = float(L.song(fresh=True)["tempo"])
+    start = None if bar is None and beat is None else L.to_beats(bar, beat)
+    end = None if end_bar is None and end_beat is None else L.to_beats(end_bar, end_beat)
+    notes = []
+    if like_clip is not None:
+        if from_seconds is not None:
+            raise LiveError("BAD_ARGS", "give like_clip or from_seconds, not both")
+        info = L.call("clip.info", clip=L.clip_spec(like_clip), warp_markers=True)
+        if not info.get("is_audio_clip") or not info.get("is_arrangement_clip"):
+            raise LiveError("BAD_ARGS", "like_clip must be an audio clip in the arrangement")
+        try:
+            span = placement.span_of_clip(info, tempo, L.beats_per_bar(), start, end)
+        except ValueError as e:
+            raise LiveError("BAD_ARGS", f"Can't line up with '{info.get('name')}': {e}.") from e
+        warped = span.warped
+        ref = audio_io.info(info.get("file_path") or "")["seconds"]
+        own = audio_io.info(path)["seconds"]
+        if ref and own and abs(ref - own) > 0.5:
+            notes.append(f"{path.name} is {own:.1f} s long and the clip's file {ref:.1f} s, so it may not be made "
+                         "from it and may not line up.")
+    else:
+        try:
+            span = placement.span_of_file(tempo, 0.0 if start is None else start, end, from_seconds or 0.0,
+                                          audio_io.info(path)["seconds"])
+        except ValueError as e:
+            raise LiveError("BAD_ARGS", f"Can't place {path.name}: {e}.") from e
+        warped = bool(warp)
+    dest = _span_file(path, L, span)
+    try:
+        audio_io.cut(path, dest, span.secs[0], span.seconds)
+    except Exception as e:  # noqa: BLE001
+        raise LiveError("LIVE_ERROR", f"Can't write {dest}: {e}") from e
+    if track is not None:
+        info = L.call("audio.import", track=track, file=str(dest), position=span.start, warp=warped, name=path.stem)
+        new_track = None
+    else:
+        spec = {"kind": "audio", "name": path.stem,
+                "audio": {"file": str(dest), "beat": span.start, "warp": warped, "name": path.stem}}
+        res = L.batch(track_steps(L, spec, "t0"), timeout_s=120)["steps"]
+        info, new_track = res["a:t0:0"], res["t0"]
+    clip = {"$obj": info["ref"]}
+    matched = True
+    if warped and span.markers:
+        matched = bool(L.call("clip.warp_to", clip=clip, markers=span.markers, end=span.end - span.start)["matched"])
+    got = L.call("clip.info", clip=clip)
+    at, ends = float(got["start_time"]), float(got["end_time"])
+    out: dict[str, Any] = {"clip": _brief(L, got), "file": str(dest),
+                           "seconds_in_file": [round(span.secs[0], 4), round(span.secs[1], 4)]}
+    if new_track is not None:
+        out["track"] = new_track
+    if not matched or abs(at - span.start) > 0.01 or abs(ends - span.end) > 0.01:
+        L.call("clip.set", clip=clip, props={"muted": True})
+        why = "Live didn't take its warp markers" if not matched else (
+            f"it runs from bar {L.to_bar(at):g} to {L.to_bar(ends):g}")
+        notes.append(f"The clip should run from bar {L.to_bar(span.start):g} to {L.to_bar(span.end):g}, but {why}. "
+                     "It is muted so it can't play in the wrong place: say so, and fix or delete it.")
+        out["clip"]["muted"] = True
+    if notes:
+        out["warning"] = " ".join(notes)
+    return out
+
+
+def _export_span(L, clip, file, bit_depth, start_bar, end_bar, start_beat, end_beat) -> dict:
+    tempo = float(L.song(fresh=True)["tempo"])
+    info = L.call("clip.info", clip=L.clip_spec(clip), warp_markers=True)
+    if not info.get("is_audio_clip") or not info.get("is_arrangement_clip"):
+        raise LiveError("BAD_ARGS", "start_bar / end_bar need an audio clip in the arrangement")
+    start = None if start_bar is None and start_beat is None else L.to_beats(start_bar, start_beat)
+    end = None if end_bar is None and end_beat is None else L.to_beats(end_bar, end_beat)
+    try:
+        span = placement.span_of_clip(info, tempo, L.beats_per_bar(), start, end)
+    except ValueError as e:
+        raise LiveError("BAD_ARGS", f"Can't export those bars of '{info.get('name')}': {e}.") from e
+    src = info.get("file_path") or ""
+    out = audio_io.cut(src, Path(file).expanduser(), span.secs[0], span.seconds, bit_depth)
+    return dict(out, source=src, start_bar=L.to_bar(span.start), end_bar=L.to_bar(span.end),
+                bpm=round(span.bpm, 3), seconds_in_file=[round(span.secs[0], 4), round(span.secs[1], 4)])
 
 
 def _brief(L, info: dict | None) -> dict | None:

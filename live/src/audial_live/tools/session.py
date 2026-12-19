@@ -83,6 +83,39 @@ def _fit(snap: dict, tracks: list[dict]) -> dict:
     return out  # unreachable
 
 
+FILLER = frozenset(("my", "the", "track", "tracks", "on", "a", "an", "of", "in", "number", "#"))
+
+
+def _search(tracks: list[dict], query: str) -> list[dict]:
+    """Tracks whose name contains `query`; when none does, tracks where every word of it is in the name, is the
+    track's index, or is in one of its clip names, each with `matched` saying how."""
+    q = query.casefold().strip()
+    hits = [t for t in tracks if q in str(t.get("name", "")).casefold()]
+    if hits:
+        return hits
+    words = [w for w in q.replace("#", " ").split() if w not in FILLER]
+    out = []
+    for t in tracks:
+        tname = str(t.get("name", "")).casefold()
+        clips = [c.get("name") or "" for c in t.get("session") or []] + [c[2] for c in t.get("arrangement") or []
+                                                                           if len(c) > 2]
+        how = []
+        for w in words:
+            if w in tname:
+                continue
+            if w.isdigit() and int(w) == t.get("i"):
+                how.append(f"index {w}")
+                continue
+            clip = next((c for c in clips if w in str(c).casefold()), None)
+            if clip is None:
+                break
+            how.append(f"clip '{clip}'")
+        else:
+            if words:
+                out.append(dict(t, matched=", ".join(how) or "name"))
+    return out
+
+
 VIEWS = {"arrangement": "Arranger", "session": "Session", "detail": "Detail", "clip": "Detail/Clip",
          "devices": "Detail/DeviceChain", "browser": "Browser"}
 
@@ -132,15 +165,19 @@ def register(mcp, live):
                            Field(description="Extra detail per track")] = None,
         scenes: bool = True,
         group: Annotated[int | None, Field(description="Only this group track and every track inside it")] = None,
-        name: Annotated[str | None, Field(description="Only tracks whose name contains this (any case)")] = None,
+        name: Annotated[str | None, Field(description=(
+            "Only tracks whose name contains this (any case); failing that, tracks matching every word by name, "
+            "index or clip name (see `matched`)"))] = None,
     ) -> dict:
         """Every track (index, name, kind audio/midi/group, group parent, fold, mute/solo/arm, colour, volume,
         pan, device names), returns, master, scenes, cue points and song settings — in one call.
 
-        include=["clips"] adds session clips and arrangement clips ([start_beat, end_beat, name]).
-        A set too big to list in full comes back as an outline of its groups and tracks (index, name, kind);
-        group= and name= then give full detail for part of it."""
-        snap = live().call("set.snapshot", include=include or [], scenes=scenes)
+        include=["clips"] adds session clips and arrangement clips ([start_beat, end_beat, name], and "muted" when
+        the clip is deactivated). A set too big to list in full comes back as an outline of its groups and tracks
+        (index, name, kind); group= and name= then give full detail for part of it."""
+        inc = list(include or [])
+        search = bool(name) and "clips" not in inc  # clip names are searched too
+        snap = live().call("set.snapshot", include=inc + (["clips"] if search else []), scenes=scenes)
         tracks = snap.get("tracks") or []
         if group is not None:
             g = next((t for t in tracks if t.get("i") == group), None)
@@ -149,8 +186,9 @@ def register(mcp, live):
             keep = _subtree(tracks, group)
             tracks = [t for t in tracks if t.get("i") in keep]
         if name:
-            n = name.casefold()
-            tracks = [t for t in tracks if n in str(t.get("name", "")).casefold()]
+            tracks = _search(tracks, name)
+            if search:
+                tracks = [{k: v for k, v in t.items() if k not in ("session", "arrangement")} for t in tracks]
         return _fit(snap, tracks)
 
     @mcp.tool(title="Transport and song settings", annotations=WRITE)

@@ -155,8 +155,10 @@ def register(mcp, live):
         clip: Annotated[ClipRef | None, Field(description="An audio clip (audio_to_midi_*, simpler_track)")] = None,
         device: Annotated[dict[str, Any] | None, Field(description="A Simpler in slicing mode (slices_to_drum_rack)")] = None,
     ) -> dict:
-        """Live 12's built-in conversions: audio → new MIDI track (drums / harmony / melody), audio clip → new MIDI
-        track with Simpler, sliced Simpler → Drum Rack."""
+        """Live's own conversions (not Audial's): audio → new MIDI track (drums / harmony / melody), audio clip →
+        MIDI track with Simpler, sliced Simpler → Drum Rack. Converts the whole clip: for some bars, or when the user
+        names Audial, use Audial's generate_midi on an export_clip_audio excerpt. Waits for Live; `created` is the
+        new track (disarmed), playing the whole clip's notes."""
         L = live()
         args = drop_none({"kind": kind, "clip": L.clip_spec(clip) if clip else None, "device": device})
         return L.call("convert", _timeout=180, **args)
