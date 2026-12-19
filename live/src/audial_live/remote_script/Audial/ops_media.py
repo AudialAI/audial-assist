@@ -3,7 +3,7 @@ import os
 
 from .dispatch import NOT_YET, OpError, Pending
 from .lom import _safe_name, clip_of, find_slot, find_track, resolve, walk
-from .ops_set import _clip_info
+from .ops_set import _clip_info, _track_row
 
 AUDIO_EXTS = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".mp4", ".aac", ".alac", ".caf")
 
@@ -99,6 +99,118 @@ def op_clip_source(ctx, a):
     return d
 
 
+
+MARKER_EPS = 1e-4  # beats / seconds: how close a marker Live reports must be to the one asked for
+
+
+def _markers(c):
+    return [(float(m.beat_time), float(m.sample_time)) for m in c.warp_markers]
+
+
+def _has_marker(c, beat, secs=None):
+    return any(abs(b - beat) < MARKER_EPS and (secs is None or abs(t - secs) < MARKER_EPS) for b, t in _markers(c))
+
+
+def _secs_at(c, beat):
+    """Seconds in the file that clip beat `beat` plays now (Live's markers, the shadow marker included, extended
+    past the ends with the nearest segment's slope)."""
+    pts = sorted(_markers(c))
+    if len(pts) < 2:
+        raise OpError("LIVE_ERROR", "Live gave fewer than two warp markers for this clip")
+    i = 0
+    while i < len(pts) - 2 and beat > pts[i + 1][0]:
+        i += 1
+    (b0, t0), (b1, t1) = pts[i], pts[i + 1]
+    return t0 + (beat - b0) * (t1 - t0) / (b1 - b0)
+
+
+def _add_marker(ctx, c, beat, secs=None):
+    """Add a warp marker at `beat` (clip beats) pinned to `secs` (seconds in the file; None = keep the timing).
+
+    Live's Python API takes a WarpMarker; Max's takes a dict. Each form is tried and the markers read back: a try
+    that Live ignores, or that lands somewhere else, has whatever it added taken out again. True when the marker is
+    there."""
+    if secs is None:
+        secs = _secs_at(c, beat)
+    cls = getattr(getattr(ctx.live, "Clip", None), "WarpMarker", None)
+    tries = []
+    if cls is not None:
+        tries += [lambda: cls(sample_time=secs, beat_time=beat), lambda: cls(secs, beat)]
+    tries.append(lambda: {"beat_time": beat, "sample_time": secs})
+    for make in tries:
+        before = _markers(c)
+        try:
+            c.add_warp_marker(make())
+        except Exception:
+            continue
+        if _has_marker(c, beat, secs):
+            return True
+        for b, t in _markers(c):  # undo what this try added
+            if not any(abs(b - b2) < MARKER_EPS and abs(t - t2) < MARKER_EPS for b2, t2 in before):
+                try:
+                    c.remove_warp_marker(b)
+                except Exception:
+                    pass
+    return False
+
+
+def _set_end(c, end):
+    """End a clip at `end` (its marker units), whichever of end marker and loop end Live wants changed first."""
+    for order in (("end_marker", "loop_end"), ("loop_end", "end_marker")):
+        for attr in order:
+            try:
+                setattr(c, attr, end)
+            except Exception:
+                pass
+        try:
+            if abs(c.end_marker - end) < 1e-6 and abs(c.loop_end - end) < 1e-6:
+                return
+        except Exception:
+            return
+
+
+def op_clip_warp_to(ctx, a):
+    """Warp an audio clip to `markers` ([[clip beat, seconds in the file], ...], starting at [0, 0]) and end it at
+    `end` (clip beats). Live's markers after the first are removed first (its hidden shadow marker stays).
+
+    Replies with the clip, the markers Live ended up with, and `matched`: whether every marker asked for is there."""
+    c = clip_of(ctx, a.get("clip"))
+    if not getattr(c, "is_audio_clip", False):
+        raise OpError("BAD_ARGS", "not an audio clip")
+    want = sorted((float(b), float(t)) for b, t in (a.get("markers") or []))
+    if not want or abs(want[0][0]) > 1e-9 or abs(want[0][1]) > 1e-9:
+        raise OpError("BAD_ARGS", "markers must start with [0, 0]")
+    if not c.warping:
+        c.warping = True
+    for b, _ in _markers(c)[1:]:
+        try:
+            c.remove_warp_marker(b)
+        except Exception:  # the shadow marker can't be deleted
+            pass
+    missing = [[b, t] for b, t in want[1:] if not _add_marker(ctx, c, b, t)]
+    if a.get("end") is not None:
+        _set_end(c, float(a["end"]))
+    d = _clip_info(ctx, c)
+    d["warp_markers"] = [{"beat": b, "sample": t} for b, t in _markers(c)]
+    d["matched"] = not missing
+    if missing:
+        d["missing"] = missing
+    return d
+
+
+def op_clip_add_warp_marker(ctx, a):
+    """Add one warp marker: `beat` (clip beats), `seconds` (in the file; omit to keep the current timing)."""
+    c = clip_of(ctx, a.get("clip"))
+    if not getattr(c, "is_audio_clip", False) or not c.warping:
+        raise OpError("BAD_ARGS", "warp markers need a warped audio clip")
+    beat = a.get("beat")
+    if beat is None:
+        raise OpError("BAD_ARGS", "add needs beat: the clip beat to pin (seconds, in the file, is optional)")
+    secs = a.get("seconds")
+    if not _add_marker(ctx, c, float(beat), None if secs is None else float(secs)):
+        raise OpError("LIVE_ERROR", "Live didn't add a warp marker at beat %s" % beat)
+    return {"warp_markers": [{"beat": b, "sample": t} for b, t in _markers(c)]}
+
 _CMP = {
     ">=": lambda x, y: x >= y, ">": lambda x, y: x > y, "<=": lambda x, y: x <= y, "<": lambda x, y: x < y,
     "==": lambda x, y: x == y, "!=": lambda x, y: x != y,
@@ -189,8 +301,18 @@ _CONVERSIONS = {
 }
 
 
+CONVERT_TIMEOUT_S = 150.0
+CONVERT_SETTLE_S = 1.0  # after its new track appears, the longest Live takes to put the clip on it
+CONVERT_BUSY_S = 600.0  # how long an unfinished conversion blocks the next one
+
+
 def op_convert(ctx, a):
-    """Live 12's Conversions module (Convert Drums/Harmony/Melody to New MIDI Track, Simpler conversions)."""
+    """Live 12's Conversions module (Convert Drums/Harmony/Melody to New MIDI Track, Simpler conversions).
+
+    Live converts in the background and adds the new track later, so the reply waits for that track (it is not a
+    no-op when Live hasn't finished yet). Live arms the track it makes; it is disarmed here so it doesn't record or
+    take the keyboard. While a conversion is unfinished, another one is refused.
+    """
     kind = a.get("kind")
     if kind not in _CONVERSIONS:
         raise OpError("BAD_ARGS", "kind must be one of %s" % ", ".join(_CONVERSIONS))
@@ -202,19 +324,85 @@ def op_convert(ctx, a):
     if fn is None:
         raise OpError("LIVE_ERROR", "Live has no %s" % fn_name)
     song = ctx.song
-    before = len(song.tracks)
-    if kind == "slices_to_drum_rack":
-        from .lom import device_of
-        fn(song, device_of(ctx, a.get("device")))
-    else:
-        clip = clip_of(ctx, a.get("clip"))
-        if mode is None:
-            fn(song, clip)
+    now = ctx.clock()
+    busy = ctx.cache.get("convert")
+    if busy is not None:
+        if len(song.tracks) > busy["tracks"] or now - busy["at"] > CONVERT_BUSY_S:
+            ctx.cache.pop("convert", None)
         else:
-            enum = getattr(conv, "AudioToMidiType", None)
-            value = getattr(enum, mode + "_to_midi", None) if enum is not None else None
-            fn(song, clip, value if value is not None else {"drums": 0, "harmony": 1, "melody": 2}[mode])
-    return {"new_tracks": len(song.tracks) - before, "tracks": len(song.tracks)}
+            raise OpError("BUSY", "Live is still working on the last conversion (started %d s ago) and hasn't added "
+                                  "its track yet. Don't convert again: check the track list for the new track in a "
+                                  "moment." % int(now - busy["at"]))
+    before = set(ctx.reg.ref(t) for t in song.tracks)
+    ctx.cache["convert"] = {"tracks": len(before), "at": now}
+    try:
+        if kind == "slices_to_drum_rack":
+            from .lom import device_of
+            fn(song, device_of(ctx, a.get("device")))
+        else:
+            clip = clip_of(ctx, a.get("clip"))
+            if mode is None:
+                fn(song, clip)
+            else:
+                enum = getattr(conv, "AudioToMidiType", None)
+                value = getattr(enum, mode + "_to_midi", None) if enum is not None else None
+                fn(song, clip, value if value is not None else {"drums": 0, "harmony": 1, "melody": 2}[mode])
+    except Exception:
+        ctx.cache.pop("convert", None)
+        raise
+    state = {"seen_at": None}
+    timeout = float(a.get("timeout_s", CONVERT_TIMEOUT_S))
+    settle = float(a.get("settle_s", CONVERT_SETTLE_S))
+
+    def fresh():
+        return [t for t in song.tracks if ctx.reg.ref(t) not in before]
+
+    def has_clip(t):
+        try:
+            if len(t.arrangement_clips):
+                return True
+        except Exception:
+            pass
+        try:
+            return any(s.has_clip for s in t.clip_slots)
+        except Exception:
+            return False
+
+    def finish(new):
+        ctx.cache.pop("convert", None)
+        rows = []
+        tracks = list(song.tracks)
+        for t in new:
+            disarmed = False
+            try:
+                if t.can_be_armed and t.arm:
+                    t.arm = False
+                    disarmed = True
+            except Exception:
+                pass
+            i = next((k for k, x in enumerate(tracks) if ctx.reg.ref(x) == ctx.reg.ref(t)), None)
+            row = _track_row(ctx, t, i, {}, {"clips"})
+            row["disarmed"] = disarmed
+            rows.append(row)
+        return {"new_tracks": len(new), "tracks": len(tracks), "created": rows}
+
+    def check(deadline):
+        new = fresh()
+        t = ctx.clock()
+        if not new:
+            # Slice to Drum Rack can work on the Simpler's own track; nothing else finishes without a new track
+            if kind == "slices_to_drum_rack" and t - now >= settle:
+                return finish([])
+            return NOT_YET
+        if state["seen_at"] is None:
+            state["seen_at"] = t
+        if all(has_clip(x) for x in new) or t - state["seen_at"] >= settle:
+            return finish(new)
+        return NOT_YET
+
+    return Pending(check, timeout_s=timeout,
+                   hint="Live is still converting (a long clip can take a while). Don't convert again: check the "
+                        "track list for the new track in a moment.")
 
 
 def op_takes_wait(ctx, a):
@@ -249,6 +437,8 @@ OPS = {
     "convert": op_convert,
     "audio.import": op_audio_import,
     "audio.clip_source": op_clip_source,
+    "clip.warp_to": op_clip_warp_to,
+    "clip.add_warp_marker": op_clip_add_warp_marker,
     "wait.until": op_wait_until,
     "transport.play_range": op_play_range,
     "takes.wait": op_takes_wait,

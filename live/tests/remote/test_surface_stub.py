@@ -94,7 +94,7 @@ def test_surface_loads_and_serves(tmp_path, monkeypatch):
         th = threading.Thread(target=ticker, daemon=True)
         th.start()
         hello = client.connect()
-        assert hello["script_version"] == "0.1.9"
+        assert hello["script_version"] == "0.1.10"
         assert hello["live_version"] == "12.4.16"
         assert client.call("ping") == {"pong": True}
         assert client.call("song.info")["tempo"] == 120.0

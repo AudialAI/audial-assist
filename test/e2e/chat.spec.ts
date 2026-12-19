@@ -328,6 +328,16 @@ test("Always allow answers later questions for the same tool", async () => {
   await expect(w.getByTestId("permission")).toHaveCount(1);
 });
 
+test("a tool that runs a while shows how long it has been running, until it's done", async () => {
+  await start();
+  await say("longjob");
+  const elapsed = w.getByTestId("tool-elapsed");
+  await expect(elapsed).toHaveText(/^0:0[3-4]$/, { timeout: 4400 });
+  await expect(reply("Made the pack.")).toHaveCount(1);
+  await expect(elapsed).toHaveCount(0);
+  await expect(w.getByTestId("tool")).toHaveAttribute("data-status", "done");
+});
+
 test("Stop ends a reply and the chat carries on", async () => {
   await start();
   await say("slow");

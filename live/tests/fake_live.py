@@ -216,14 +216,54 @@ class Clip(LiveObj):
     @property
     def warp_markers(self):
         """Like Live: audio clips only; beat_time in clip beats, sample_time in seconds of the file. A warped clip that
-        nobody warped by hand has a marker at the start and one 1/32 beat later (as Live 12 shows them)."""
+        nobody warped by hand has a marker at the start and one 1/32 beat later (as Live 12 shows them). After real
+        markers are added, Live lists its "shadow" marker 1/32 beat after the last one (it can't be deleted)."""
         if self.is_midi_clip:
             raise AttributeError("warp_markers")
-        pts = self._warp_markers if self._warp_markers is not None else [
-            (0.0, 0.0), (0.03125, 0.03125 * 60.0 / self._tempo)]
+        pts = list(self._real_markers())
+        if len(pts) > 1:
+            (b0, t0), (b1, t1) = pts[-2], pts[-1]
+            slope = (t1 - t0) / (b1 - b0)
+        else:
+            slope = 60.0 / self._tempo
+        last_b, last_t = pts[-1]
+        pts.append((last_b + 0.03125, last_t + 0.03125 * slope))
         return Vector(types.SimpleNamespace(beat_time=float(b), sample_time=float(t)) for b, t in pts)
 
-    _warp_markers = None
+    _warp_markers = None  # real markers, [(beat, seconds)]; None = Live's initial single marker at the start
+    add_marker_takes = "dict"  # what add_warp_marker accepts: "dict", "object" or "nothing" (a Live that refuses)
+
+    def _real_markers(self):
+        return self._warp_markers if self._warp_markers is not None else [(0.0, 0.0)]
+
+    def add_warp_marker(self, wm):
+        if self.is_midi_clip or not self.warping:
+            raise RuntimeError("Warp markers need a warped audio clip")
+        if self.add_marker_takes == "nothing":
+            return
+        if isinstance(wm, dict):
+            if self.add_marker_takes != "dict":
+                raise TypeError("expected a WarpMarker")
+            b, t = wm["beat_time"], wm.get("sample_time")
+        else:
+            b, t = wm.beat_time, wm.sample_time
+        pts = [m for m in self._real_markers() if abs(m[0] - b) > 1e-9]
+        if t is None:
+            t = self.beat_to_sample_time(b) / self.sample_rate
+        pts.append((float(b), float(t)))
+        self._warp_markers = sorted(pts)
+
+    def remove_warp_marker(self, beat):
+        pts = list(self._real_markers())
+        hit = [m for m in pts if abs(m[0] - beat) < 1e-9]
+        if not hit:
+            if abs(self.warp_markers[-1].beat_time - beat) < 1e-9:
+                raise RuntimeError("The shadow marker can't be deleted.")
+            raise RuntimeError("No warp marker at %s" % beat)
+        if len(pts) == 1:
+            raise RuntimeError("The last warp marker can't be deleted.")
+        pts.remove(hit[0])
+        self._warp_markers = pts
 
     @property
     def gain_display_string(self):
@@ -895,12 +935,73 @@ class Application(LiveObj):
         return 16
 
 
+class WarpMarker(object):
+    def __init__(self, sample_time=0.0, beat_time=0.0):
+        self.sample_time = sample_time
+        self.beat_time = beat_time
+
+
+class Conversions(object):
+    """Live 12's Conversions. Like Live, the audio-to-MIDI conversions run in the background: the new MIDI track
+    (armed, with an Instrument Rack and a clip of the whole source clip) appears `delay_ticks` ticks later."""
+
+    class AudioToMidiType(object):
+        drums_to_midi, harmony_to_midi, melody_to_midi = 0, 1, 2
+
+    delay_ticks = 3
+
+    def __init__(self, song):
+        self.song = song
+        self.calls = []
+
+    def _later(self, fn):
+        song = self.song
+
+        def step(n):
+            if n <= 0:
+                fn()
+            else:
+                song._later.append(lambda: step(n - 1))
+        step(self.delay_ticks)
+
+    def audio_to_midi_clip(self, song, clip, kind):
+        self.calls.append(("audio_to_midi_clip", kind))
+        src = clip.canonical_parent
+        label = {0: "Drums", 1: "Harmony", 2: "Melody"}[int(kind)]
+
+        def add():
+            at = song.tracks.index(src) + 1 if src in song.tracks else len(song.tracks)
+            t = song.create_midi_track(at)
+            t.name = "%d-%s to MIDI" % (at + 1, label)
+            t.arm = True
+            t.devices.append(Device("%s to MIDI" % label))
+            c = t.create_midi_clip(clip.start_time, clip.length)
+            c.add_new_notes([MidiNoteSpecification(pitch=60, start_time=0.0, duration=0.5, velocity=100)])
+        self._later(add)
+
+    def create_midi_track_with_simpler(self, song, clip):
+        self.calls.append(("create_midi_track_with_simpler", None))
+
+        def add():
+            t = song.create_midi_track(-1)
+            t.name = "Simpler"
+            t.arm = True
+            t.devices.append(Device("Simpler"))
+            t.create_midi_clip(clip.start_time, clip.length)
+        self._later(add)
+
+    def sliced_simpler_to_drum_rack(self, song, device):
+        self.calls.append(("sliced_simpler_to_drum_rack", None))
+        device.name = "Drum Rack"
+
+
 def make_live(n_scenes=8):
     """(Live module stand-in, song, app)."""
     song = Song(n_scenes)
     app = Application(song)
     live = types.SimpleNamespace(
-        Clip=types.SimpleNamespace(MidiNoteSpecification=MidiNoteSpecification, Clip=Clip),
+        Clip=types.SimpleNamespace(MidiNoteSpecification=MidiNoteSpecification, Clip=Clip, WarpMarker=WarpMarker),
+        Conversions=Conversions(song),
         Track=types.SimpleNamespace(Track=Track),
         Song=types.SimpleNamespace(Song=Song),
         Application=types.SimpleNamespace(get_application=lambda: app),

@@ -187,6 +187,14 @@ export async function run(args) {
       await say(["Split ", "Vocals take 3."]);
       return result("success");
     }
+    // "longjob": one of Audial's jobs that runs a while before it answers (the tool row counts the time).
+    if (text === "longjob") {
+      const toolId = toolUse("mcp__audial__generate_samples", { file_path: "/Users/maya/Music/Peach.wav" });
+      await new Promise((r) => setTimeout(r, 4500));
+      toolResult(toolId, "Saved 15 samples");
+      await say(["Made the pack."]);
+      return result("success");
+    }
     if (/^align /.test(text)) {
       const toolId = toolUse("mcp__audial-live__align_midi_to_audio", { midi_clip: { track: "#12", beat: 0 }, audio_track: "#13" });
       toolResult(toolId, JSON.stringify({ changed: true, parts: [{ clip: "Vocals take 3", audio: "13: Vocals take 3.wav", method: "onset", basis: "identity" }] }, null, 2));

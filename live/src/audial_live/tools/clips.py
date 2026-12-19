@@ -298,23 +298,30 @@ def register(mcp, live):
     def warp_markers(
         clip: ClipRef,
         action: Literal["get", "add", "move", "remove"] = "get",
-        beat: Annotated[float | None, Field(description="Marker beat time (add/move/remove)")] = None,
-        sample_time: Annotated[float | None, Field(description="add: seconds in the file")] = None,
+        beat: Annotated[float | None, Field(description="The marker's clip beat (needed for add / move / remove)")] = None,
+        sample_time: Annotated[float | None, Field(description="add: seconds in the file (omit: keep the timing)")] = None,
         to_beat: Annotated[float | None, Field(description="move: new beat time")] = None,
     ) -> dict:
-        """List, add, move or remove warp markers of a warped audio clip."""
+        """List, add, move or remove warp markers of a warped audio clip. Live's last marker, `shadow`, is a hidden
+        one it can't delete. To line a stem up with its song, use import_audio's like_clip instead."""
         L = live()
         spec = {"clip": L.clip_spec(clip)}
+
+        def markers():
+            return L.call("clip.info", clip=spec["clip"], warp_markers=True).get("warp_markers", [])
         if action == "get":
-            return {"markers": L.call("clip.info", clip=spec["clip"], warp_markers=True).get("warp_markers", [])}
+            return {"markers": markers()}
+        if beat is None:
+            raise LiveError("BAD_ARGS", f"{action} needs beat: the marker's clip beat (see action='get')")
         if action == "add":
-            args = [beat] if sample_time is None else [beat, sample_time]
-            if beat is None:
-                raise LiveError("BAD_ARGS", "add needs beat")
-            L.call("lom.call", target=spec, method="add_warp_marker", args=[{"beat_time": args[0], **(
-                {"sample_time": sample_time} if sample_time is not None else {})}])
-        elif action == "move":
+            return {"markers": L.call("clip.add_warp_marker", clip=spec["clip"], beat=beat,
+                                      **({"seconds": sample_time} if sample_time is not None else {}))["warp_markers"]}
+        hit = next((m for m in markers() if abs(m["beat"] - beat) < 1e-6), None)
+        if hit is not None and hit.get("shadow"):
+            raise LiveError("BAD_ARGS", "That's Live's hidden shadow marker, which can't be moved or deleted. Leave "
+                                        "it: it only carries the tempo after the last marker.")
+        if action == "move":
             L.call("lom.call", target=spec, method="move_warp_marker", args=[beat, (to_beat or 0) - (beat or 0)])
         else:
             L.call("lom.call", target=spec, method="remove_warp_marker", args=[beat])
-        return {"markers": L.call("clip.info", clip=spec["clip"], warp_markers=True).get("warp_markers", [])}
+        return {"markers": markers()}

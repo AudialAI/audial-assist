@@ -14,9 +14,9 @@ folders unless the user has asked you to.
 Call `live_status`.
 
 - `connected: true`: the setup works. If its `script_version` is older than this plugin's version (the one in
-  `uvx audial-live==0.1.9`), offer step 2 to update the script. If it is newer, leave it alone: the Audial Assist
+  `uvx audial-live==0.1.10`), offer step 2 to update the script. If it is newer, leave it alone: the Audial Assist
   app installs its own copy.
-- `connected: false`: find out which part is missing. You may run `uvx audial-live==0.1.9 doctor` in a terminal
+- `connected: false`: find out which part is missing. You may run `uvx audial-live==0.1.10 doctor` in a terminal
   for the user. It only reads: Live's preferences, the version of the installed script, and a test connection to
   Live. Its "Audial script" line says whether the script is installed; its "Live" line says whether Live answered.
 
@@ -27,7 +27,7 @@ If the script is installed and Live is running but not connected, go to step 3.
 Explain what the command does and let the user run it in a terminal, or run it yourself if they ask you to:
 
 ```
-uvx audial-live==0.1.9 install
+uvx audial-live==0.1.10 install
 ```
 
 - It copies the script into `<User Library>/Remote Scripts/Audial`. It finds the User Library from Live's

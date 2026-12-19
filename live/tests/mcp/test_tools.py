@@ -7,6 +7,7 @@ import pytest
 import soundfile as sf
 from fake_live import write_wav
 
+from audial_live import audio_io
 from audial_live import server as srv
 from audial_live.live import Live
 from audial_live.midi_io import read_midi
@@ -184,6 +185,19 @@ def test_import_audio_new_tracks_and_sequence(tool, stack, tmp_path):
     assert "absolute" in tool.fails("import_audio", files=["a.wav"])
 
 
+
+def test_convert_waits_for_lives_new_track_and_disarms_it(tool, stack, tmp_path):
+    s = stack.song
+    s.create_audio_track(-1)
+    wav = write_wav(str(tmp_path / "vox.wav"), seconds=4.0)
+    tool("import_audio", files=[wav], track=0, bar=1)
+    out = tool("convert", kind="audio_to_midi_melody", clip={"track": 0, "arrangement": 0})
+    assert out["new_tracks"] == 1 and out["tracks"] == 2  # not 0: Live adds the track after the call returns
+    new = out["created"][0]
+    assert new["name"] == "2-Melody to MIDI" and new["i"] == 1
+    assert new["disarmed"] is True and new["arm"] is False and s.tracks[1].arm is False
+    assert new["devices"] == ["Melody to MIDI"] and new["arrangement"][0][0] == 0.0
+
 def test_import_midi_multitrack_and_export_roundtrip(tool, stack, tmp_path):
     mf = mido.MidiFile(ticks_per_beat=480)
     for name, ch, notes in (("Bass", 0, [36, 43]), ("Drums", 9, [36, 38])):
@@ -270,6 +284,115 @@ def test_export_clip_audio_offline(tool, stack, tmp_path):
     assert out["seconds"] == pytest.approx(2.5)
 
 
+
+def _warped_song(stack, tmp_path, tempo=133.0):
+    """A 20 s song on track 0 at beat 16, warped so its 20 s span 40 beats (it plays at 120 bpm in the file)."""
+    s = stack.song
+    s.tempo = tempo
+    s.create_audio_track(-1)
+    song = write_wav(str(tmp_path / "song.wav"), seconds=20.0)
+    stack.client.call("audio.import", track=0, file=song, position=16.0, warp=True)
+    c = s.tracks[0].arrangement_clips[0]
+    c._warp_markers = [(0.0, 0.0), (40.0, 20.0)]
+    c.end_marker = c.loop_end = 40.0
+    return c
+
+
+def test_import_a_stem_lined_up_with_its_warped_song_for_some_bars(tool, stack, tmp_path):
+    _warped_song(stack, tmp_path)
+    stem = write_wav(str(tmp_path / "bass.wav"), seconds=20.0, freq=110.0)
+    out = tool("import_audio", files=[stem], like_clip={"track": 0, "arrangement": 0}, bar=6, end_bar=9)
+    assert "warning" not in out
+    assert out["clip"]["bar"] == 6.0 and out["clip"]["end_time"] == pytest.approx(32.0)  # stops at bar 9
+    assert out["seconds_in_file"] == [2.0, 8.0]  # beats 20-32 of the song = 4-16 of the clip = 2-8 s of the file
+    assert audio_io.info(out["file"])["seconds"] == pytest.approx(6.0)
+    t = stack.song.tracks[1]
+    assert t.name == "bass" and len(t.arrangement_clips) == 1
+    c = t.arrangement_clips[0]
+    assert c._warp_markers == [(0.0, 0.0), (4.0, 2.0), (8.0, 4.0), (12.0, 6.0)]  # pinned at every bar line
+    assert c.name == "bass" and not c.muted
+
+
+def test_import_a_stem_lined_up_with_an_unwarped_clip(tool, stack, tmp_path):
+    s = stack.song
+    s.tempo = 120.0
+    s.create_audio_track(-1)
+    s.create_audio_track(-1)
+    song = write_wav(str(tmp_path / "song.wav"), seconds=10.0)
+    tool("import_audio", files=[song], track=0, beat=8)
+    stem = write_wav(str(tmp_path / "drums.wav"), seconds=10.0)
+    out = tool("import_audio", files=[stem], track=1, like_clip={"track": 0, "beat": 8}, bar=4, end_bar=6)
+    assert out["seconds_in_file"] == [2.0, 6.0] and out["clip"]["warping"] is False
+    assert out["clip"]["start_time"] == 12.0 and out["clip"]["end_time"] == pytest.approx(20.0)
+
+
+def test_a_clip_live_wont_warp_comes_back_muted_with_a_warning(tool, stack, tmp_path, monkeypatch):
+    import fake_live
+    _warped_song(stack, tmp_path)
+    monkeypatch.setattr(fake_live.Clip, "add_marker_takes", "nothing")
+    stem = write_wav(str(tmp_path / "bass.wav"), seconds=20.0)
+    out = tool("import_audio", files=[stem], like_clip={"track": 0, "arrangement": 0}, bar=6, end_bar=9)
+    assert "didn't take its warp markers" in out["warning"] and "muted" in out["warning"]
+    assert out["clip"]["muted"] is True and stack.song.tracks[1].arrangement_clips[0].muted
+
+
+def test_import_part_of_a_file_from_an_offset_to_a_bar(tool, stack, tmp_path):
+    stack.song.tempo = 120.0
+    stack.song.create_audio_track(-1)
+    wav = write_wav(str(tmp_path / "loop.wav"), seconds=8.0)
+    out = tool("import_audio", files=[wav], track=0, bar=1, end_bar=2, from_seconds=1.0)
+    assert out["seconds_in_file"] == [1.0, 3.0] and out["clip"]["end_time"] == pytest.approx(4.0)
+    assert "one file" in tool.fails("import_audio", files=[wav, wav], end_bar=2)
+    assert "not both" in tool.fails("import_audio", files=[wav], like_clip={"track": 0, "arrangement": 0},
+                                    from_seconds=1.0)
+
+
+def test_import_like_a_looping_clip_is_refused(tool, stack, tmp_path):
+    c = _warped_song(stack, tmp_path)
+    c.looping = True
+    c._arrangement_end = 96.0
+    stem = write_wav(str(tmp_path / "bass.wav"), seconds=20.0)
+    assert "it loops" in tool.fails("import_audio", files=[stem], like_clip={"track": 0, "arrangement": 0})
+
+
+def test_export_some_bars_of_a_warped_clip(tool, stack, tmp_path):
+    _warped_song(stack, tmp_path)
+    out = tool("export_clip_audio", clip={"track": 0, "arrangement": 0}, file=str(tmp_path / "x.wav"),
+               start_bar=6, end_bar=9)
+    assert out["seconds"] == pytest.approx(6.0) and out["seconds_in_file"] == [2.0, 8.0]
+    assert out["bpm"] == pytest.approx(120.0) and out["start_bar"] == 6.0 and out["end_bar"] == 9.0
+    assert "only covers" in tool.fails("export_clip_audio", clip={"track": 0, "arrangement": 0},
+                                       file=str(tmp_path / "y.wav"), start_bar=1, end_bar=3)
+
+
+def test_warp_markers_name_the_shadow_marker_and_need_a_beat(tool, stack, tmp_path):
+    _warped_song(stack, tmp_path)
+    clip = {"track": 0, "arrangement": 0}
+    got = tool("warp_markers", clip=clip)["markers"]
+    assert got[-1]["shadow"] is True and "shadow" not in got[0]
+    assert "hidden shadow marker" in tool.fails("warp_markers", clip=clip, action="remove", beat=got[-1]["beat"])
+    assert "add needs beat" in tool.fails("warp_markers", clip=clip, action="add", sample_time=3.0)
+    out = tool("warp_markers", clip=clip, action="add", beat=20.0)  # keeps the timing: 20 beats = 10 s
+    assert {"beat": 20.0, "sample": 10.0} in [{k: m[k] for k in ("beat", "sample")} for m in out["markers"]]
+
+
+def test_get_set_finds_tracks_by_index_and_clip_name_and_shows_muted_clips(tool, stack):
+    s = stack.song
+    for name in ("Kick Low", "Kick", "Kick", "Kick High"):
+        s.create_midi_track(-1).name = name
+    tool("create_clip", track=2, bar=1, length=4, name="shuffleroller 2")
+    tool("create_clip", track=1, bar=5, length=4, name="fill")
+    s.tracks[1].arrangement_clips[0].muted = True
+    names = lambda out: [(t["i"], t["name"], t.get("matched")) for t in out["tracks"]]  # noqa: E731
+    assert names(tool("get_set", name="kick")) == [(0, "Kick Low", None), (1, "Kick", None), (2, "Kick", None),
+                                                    (3, "Kick High", None)]
+    assert names(tool("get_set", name="Kick 2")) == [(2, "Kick", "index 2")]
+    assert names(tool("get_set", name="my roller")) == [(2, "Kick", "clip 'shuffleroller 2'")]
+    assert "arrangement" not in tool("get_set", name="my roller")["tracks"][0]  # clips only when asked for
+    assert tool("get_set", name="nothing like it")["tracks"] == []
+    t1 = tool("get_set", include=["clips"])["tracks"][1]
+    assert t1["arrangement"] == [[16.0, 20.0, "fill", "muted"]]
+
 def test_generators_and_grid(tool, stack):
     stack.song.create_midi_track(-1)
     out = tool("generate_notes", kind="drums", track=0, bar=1, length=8, style="house")
@@ -309,7 +432,7 @@ def test_run_batch_and_live_api(tool, stack):
 def test_tool_definitions_are_compact():
     tools = asyncio.run(srv.mcp.list_tools())
     size = sum(len(json.dumps(t.model_dump(exclude_none=True))) for t in tools)
-    assert len(tools) <= 60 and size < 67_500
+    assert len(tools) <= 60 and size < 70_000
 
 
 def test_analyze_audio_offline_and_recorded(tool, stack, tmp_path):

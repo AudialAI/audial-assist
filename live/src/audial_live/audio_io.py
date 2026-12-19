@@ -46,11 +46,16 @@ def write(path: str | Path, data: np.ndarray, sr: int, bit_depth: str = "24") ->
 
 def cut(src: str | Path, dest: str | Path, start_s: float, seconds: float, bit_depth: str = "24",
         sample_rate: int | None = None) -> dict:
-    """Copy `seconds` of `src` from `start_s` into `dest` (pads with silence if the take is short)."""
+    """Copy `seconds` of `src` from `start_s` into `dest` (pads with silence if the take is short, or before the
+    file's first sample when `start_s` is negative)."""
     data, sr = sf.read(str(src), always_2d=True, dtype="float32")
-    a = max(0, int(round(start_s * sr)))
+    a = int(round(start_s * sr))
     n = int(round(seconds * sr))
-    seg = data[a:a + n]
+    if a < 0:
+        lead = np.zeros((min(-a, n), data.shape[1]), dtype=data.dtype)
+        seg = np.concatenate([lead, data[0:max(0, a + n)]])
+    else:
+        seg = data[a:a + n]
     if len(seg) < n:
         seg = np.concatenate([seg, np.zeros((n - len(seg), data.shape[1]), dtype=data.dtype)])
     if sample_rate and sample_rate != sr:
