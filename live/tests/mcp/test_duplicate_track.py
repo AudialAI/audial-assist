@@ -5,7 +5,6 @@ P05a duplicated a piano track to play new notes with its sound. Live listed 60 p
 rightly, but the copy still had all 50 of the original's clips, so every one played twice. P05b deleted them and went
 on. Live's reason for the shorter list isn't known, so a different list is reported as a difference, never as a match.
 """
-import pytest
 from fake_live import Chain, Device, DeviceParameter, Song
 
 
