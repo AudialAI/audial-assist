@@ -100,3 +100,37 @@ def test_a_copy_whose_clips_wont_go_says_so(tool, stack, monkeypatch):
     assert "3 of the copy's clips are still on it" in err and "mute" in err
     copy = stack.song.tracks[1]
     assert copy.mute is True  # nothing plays twice while the user decides
+
+
+def test_a_group_copy_mutes_every_member_whose_clips_wont_go(tool, stack, monkeypatch):
+    from fake_live import Song, Track
+    s = stack.song
+    s.create_group_for_test(0, "G", ["midi", "midi"])
+    a, b = s.tracks[1], s.tracks[2]
+    a.name, b.name = "A", "B"
+    a.create_midi_clip(0.0, 4.0)
+    b.create_midi_clip(0.0, 4.0)
+    real_dup, real_del = Song.duplicate_track, Track.delete_clip
+
+    def dup_with_members(self, index):  # like Live: the members' copies get their clips too
+        members = self._members(self.tracks[index])
+        real_dup(self, index)
+        at = index + 1 + len(members)
+        for j, m in enumerate(members):
+            mc = self.tracks[at + 1 + j]
+            for clip in m.arrangement_clips:
+                if not any(abs(c.start_time - clip.start_time) < 1e-9 for c in mc.arrangement_clips):
+                    mc.arrangement_clips.append(clip._clone(mc, clip.start_time))
+
+    def refuse_on_copies(self, clip):
+        if self is not a and self is not b:
+            raise RuntimeError("Live won't")
+        return real_del(self, clip)
+    monkeypatch.setattr(Song, "duplicate_track", dup_with_members)
+    monkeypatch.setattr(Track, "delete_clip", refuse_on_copies)
+    err = tool.fails("duplicate_track", track="G", clips=False)
+    copies = s.tracks[3:]
+    assert [t.name for t in copies[1:]] == ["A", "B"]
+    assert all(t.mute for t in copies[1:])  # both copies, not only the first
+    assert "index 4" in err and "index 5" in err
+    assert not a.mute and not b.mute

@@ -608,6 +608,7 @@ def op_track_duplicate(ctx, a):
         prefix = "" if o is t else "%s: " % _safe_name(c)
         diffs += _compare_devices(o.devices, c.devices, prefix)
     if a.get("clips") is False:
+        stuck = []  # every copy that keeps clips is muted before the error, not only the first
         for _, c in pairs:
             errors = []
             for clip in list(getattr(c, "arrangement_clips", []) or []):
@@ -627,10 +628,21 @@ def op_track_duplicate(ctx, a):
                     c.mute = True
                 except Exception:
                     pass
-                raise OpError("LIVE_ERROR", "Made the copy %r (#%d, index %d), but %d of the copy's clips are still "
-                              "on it (Live: %s). The copy is muted so nothing plays twice: delete those clips or the "
-                              "copy, then unmute it." % (_safe_name(c), ctx.reg.ref(c), j, left,
-                                                        "; ".join(sorted(set(errors))) or "it didn't delete them"))
+                stuck.append((c, left, "; ".join(sorted(set(errors))) or "it didn't delete them"))
+        if len(stuck) == 1 and stuck[0][0] is nt:
+            _, left, why = stuck[0]
+            raise OpError("LIVE_ERROR", "Made the copy %r (#%d, index %d), but %d of the copy's clips are still on it "
+                          "(Live: %s). The copy is muted so nothing plays twice: delete those clips or the copy, then "
+                          "unmute it." % (_safe_name(nt), ctx.reg.ref(nt), j, left, why))
+        if stuck:
+            rows = "; ".join("%r (#%d, index %s): %d clip%s (Live: %s)" % (
+                _safe_name(c), ctx.reg.ref(c), _track_index(song, c), left, "" if left == 1 else "s", why)
+                for c, left, why in stuck)
+            raise OpError("LIVE_ERROR", "Made the copy %r (#%d, index %d), but clips are still on %s. %s muted so "
+                          "nothing plays twice: delete those clips or the %s, then unmute %s." % (
+                              _safe_name(nt), ctx.reg.ref(nt), j, rows,
+                              "That copy is" if len(stuck) == 1 else "Those copies are",
+                              "copy" if len(stuck) == 1 else "copies", "it" if len(stuck) == 1 else "them"))
     return {"ref": ctx.reg.ref(nt), "index": j, "name": _safe_name(nt),
             "devices": {"match": not diffs, "differences": diffs}, "clips_on_copy": sum(_clip_count(c) for _, c in pairs)}
 
