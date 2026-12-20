@@ -14,6 +14,7 @@ from audial_live import audio_io, placement
 from audial_live.client import LiveError
 from audial_live.midi_io import MidiTrack, read_midi, write_midi
 from audial_live.tools._common import WRITE, Bar, Beat, ClipRef, TrackRef, drop_none, guarded
+from audial_live.tools.content import for_live, gapless_note
 from audial_live.tools.tracks import track_steps
 
 EXPORT_PREFIX = "Audial export"
@@ -92,7 +93,8 @@ def register(mcp, live):
         from_seconds: Annotated[float | None, Field(ge=0, description="Start this far into the file")] = None,
     ) -> dict:
         """Put audio files onto tracks — new tracks (named after the files) or one existing track — in the
-        arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file.
+        arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file. An MP3
+        whose timing in Live isn't verified (one-shots, short loops) goes in as a gapless WAV beside it, on time.
 
         With end_bar, like_clip or from_seconds: places just that part of one file (cut to a WAV beside it) into
         empty bars, then reads it and the track's other clips back. If it can't land exactly, it fails and
@@ -107,10 +109,12 @@ def register(mcp, live):
         start = L.to_beats(bar, beat, 0.0)
         tempo = L.song()["tempo"]
         bpb = L.beats_per_bar()
+        note = gapless_note(paths)
         if track is not None:
             steps, pos = [], start
             for i, p in enumerate(paths):
-                args = {"track": track, "file": str(p), "warp": warp}
+                file, keep_name = for_live(p)
+                args = {"track": track, "file": file, "warp": warp, **({"name": keep_name} if keep_name else {})}
                 if slot is not None:
                     args["slot"] = slot + i
                 else:
@@ -119,7 +123,7 @@ def register(mcp, live):
                 secs = audio_io.info(p)["seconds"] or 0.0
                 pos += math.ceil(secs * tempo / 60.0 / bpb) * bpb + gap_bars * bpb
             res = L.batch(steps, timeout_s=120)["steps"]
-            return {"clips": [_brief(L, res[f"a{i}"]) for i in range(len(paths))]}
+            return drop_none({"clips": [_brief(L, res[f"a{i}"]) for i in range(len(paths))], "note": note})
         specs = []
         for p in paths:
             a = {"file": str(p), "warp": warp}
@@ -131,13 +135,13 @@ def register(mcp, live):
         if group:
             from audial_live.tools.groups import make_group_impl
             out = make_group_impl(L, group, specs, None, None)
-            return {"group": out["group"], "tracks": out["tracks"]}
+            return drop_none({"group": out["group"], "tracks": out["tracks"], "note": note})
         steps = []
         for i, s in enumerate(specs):
             steps += track_steps(L, s, f"t{i}")
         res = L.batch(steps, timeout_s=120)["steps"]
-        return {"tracks": [res[f"t{i}"] for i in range(len(specs))],
-                "clips": [_brief(L, res[f"a:t{i}:0"]) for i in range(len(specs))]}
+        return drop_none({"tracks": [res[f"t{i}"] for i in range(len(specs))],
+                          "clips": [_brief(L, res[f"a:t{i}:0"]) for i in range(len(specs))], "note": note})
 
     @mcp.tool(title="Import a MIDI file", annotations=WRITE)
     @guarded

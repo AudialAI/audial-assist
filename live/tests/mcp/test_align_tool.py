@@ -447,7 +447,7 @@ def test_warped_mp3_lands_on_the_attacks(tool, stack, kit, tmp_path):
     wav, ev = kit
     x, _sr = sf.read(wav)
     mp3 = tmp_path / "drums.mp3"
-    sf.write(mp3, x, 44100, format="MP3", subtype="MPEG_LAYER_III")  # 44.1 kHz MPEG-1 + LAME header: the verified kind
+    sf.write(mp3, x, 44100, format="MP3", subtype="MPEG_LAYER_III")  # 44.1 kHz MPEG-1 + LAME header, 22 s
     pad = 2257 / 44100
     beats, secs = [0.0, 8.0, 24.0, 48.0], [0.0, 4.4, 12.4, 22.0]  # clip beat ↔ Live seconds of the file
     s = stack.song
@@ -474,7 +474,9 @@ def test_warped_mp3_lands_on_the_attacks(tool, stack, kit, tmp_path):
     out = tool(midi_clip={"track": list(s.tracks).index(m), "arrangement": 0}, audio_track="Drum Stem")
     p = out["parts"][0]
     assert p["method"] == "onset" and p["audio"] == "Drum Stem: drums.mp3"
-    assert not any(f["code"] == "mp3_unverified" for f in p["flags"])
+    # the header Live's 2,257 was measured on, but 22 s is outside the lengths it was measured on (0.1 s files with
+    # this header measured 2,833): the tool uses 2,257 and says it isn't verified
+    assert any(f["code"] == "mp3_unverified" for f in p["flags"])
     err = np.array([(4.0 + n.start_time - truth[n.note_id]) * spb(truth[n.note_id]) for n in mc._notes])
     assert np.median(np.abs(before)) > 0.010 and np.median(np.abs(err)) < 0.003
     assert abs(np.median(err)) < 0.002  # no pad (51 ms) or marker error left over

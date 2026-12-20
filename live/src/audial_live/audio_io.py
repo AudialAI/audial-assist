@@ -64,6 +64,37 @@ def cut(src: str | Path, dest: str | Path, start_s: float, seconds: float, bit_d
     return write(dest, seg, sr, bit_depth)
 
 
+def gapless_wav(src: str | Path) -> Path:
+    """The gapless decode of an MP3 (the encoder's delay and padding taken off, as its LAME tag says), as a 32-bit float
+    WAV beside it, for Live to play with no MP3 pad (align/livepad.py). Silence that is part of the audio stays. Named
+    after the MP3; a WAV already there is never overwritten: one with this decode is reused, else " (2)", " (3)"...
+
+    Raises ValueError when the decode's length doesn't match the tag (a decoder that isn't gapless) and OSError when
+    the folder can't be written."""
+    from audial_live.align import livepad
+    src = Path(src)
+    data, sr = sf.read(str(src), always_2d=True, dtype="float32")
+    h = livepad.mp3_header(str(src))
+    if h is not None and h.frames is not None and h.lame_delay is not None and h.lame_padding is not None:
+        want = h.frames * h.frame_samples - h.lame_delay - h.lame_padding
+        if len(data) != want:
+            raise ValueError(f"{src.name} decoded to {len(data)} samples, but its tag says {want}: the decoder "
+                             "didn't take the encoder's delay off, so its timing can't be trusted")
+    k = 1
+    while True:
+        dest = src.with_name(f"{src.stem}.wav" if k == 1 else f"{src.stem} ({k}).wav")
+        if not dest.exists():
+            sf.write(str(dest), data, sr, format="WAV", subtype="FLOAT")
+            return dest
+        try:
+            old, old_sr = sf.read(str(dest), always_2d=True, dtype="float32")
+            if old_sr == sr and old.shape == data.shape and np.array_equal(old, data):
+                return dest
+        except Exception:
+            pass
+        k += 1
+
+
 def resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
     """Linear-phase-free simple resampler (good enough for previews; exports normally keep Live's rate)."""
     n_out = int(round(len(x) * sr_out / float(sr_in)))

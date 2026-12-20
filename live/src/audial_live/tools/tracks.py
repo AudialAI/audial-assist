@@ -7,7 +7,7 @@ from pydantic import Field
 
 from audial_live.client import LiveError
 from audial_live.tools._common import DESTRUCTIVE, READ, WRITE, TrackRef, drop_none, guarded, obj
-from audial_live.tools.content import content_steps
+from audial_live.tools.content import audio_files, content_steps, gapless_note
 
 MIX_KEYS = ("name", "color", "mute", "solo", "arm", "fold", "monitoring", "volume", "pan", "sends", "active",
             "crossfade", "input", "input_channel", "output", "output_channel", "back_to_arranger", "collapsed",
@@ -51,8 +51,9 @@ def register(mcp, live):
         for i, spec in enumerate(tracks):
             steps += track_steps(L, spec, f"t{i}")
         res = L.batch(steps, timeout_s=300)["steps"]
-        return {"created": [res[f"t{i}"] for i in range(len(tracks))],
-                "loaded": [v for k, v in res.items() if k.startswith("d") and v]}
+        return drop_none({"created": [res[f"t{i}"] for i in range(len(tracks))],
+                          "loaded": [v for k, v in res.items() if k.startswith("d") and v],
+                          "note": gapless_note(audio_files(tracks))})
 
     @mcp.tool(title="Make a group", annotations=WRITE)
     @guarded

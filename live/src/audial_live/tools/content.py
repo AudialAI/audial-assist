@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from audial_live import audio_io, install
+from audial_live.align import livepad
 from audial_live.client import LiveError
 from audial_live.midi_io import read_midi
 
@@ -90,6 +91,41 @@ def _listify(v) -> list:
     return v if isinstance(v, list) else [v]
 
 
+GAPLESS_NOTE = ("MP3s whose timing in Live isn't verified were placed as gapless WAVs decoded beside them, so each "
+                "plays from exactly where it was placed; don't shift their start markers.")
+
+
+def for_live(path: str | Path) -> tuple[str, str | None]:
+    """(the file to give Live, the clip name to keep): an MP3 whose pad in Live isn't verified becomes its gapless WAV
+    (audio_io.gapless_wav), named after the MP3; any other file goes as it is."""
+    p = Path(path).expanduser()
+    if not p.is_file() or not livepad.needs_gapless(str(p)):
+        return str(p), None
+    try:
+        return str(audio_io.gapless_wav(p)), p.stem
+    except ValueError as e:
+        raise LiveError("BAD_ARGS", f"{e}. Convert {p.name} to WAV first. Nothing was placed.") from None
+    except OSError as e:
+        raise LiveError("BAD_ARGS", f"Couldn't write the WAV to place {p.name} exactly beside it ({e.strerror or e}). "
+                                    "Move it to a folder you can write to. Nothing was placed.") from None
+
+
+def gapless_note(files) -> str | None:
+    """GAPLESS_NOTE when any of these files would be placed as its gapless WAV."""
+    return GAPLESS_NOTE if any(livepad.needs_gapless(str(Path(f).expanduser())) for f in files) else None
+
+
+def audio_files(specs) -> list[str]:
+    """The audio files named in track specs (create_tracks' "audio")."""
+    out = []
+    for spec in specs or []:
+        for a in _listify(spec.get("audio")):
+            f = a if isinstance(a, str) else a.get("file")
+            if f:
+                out.append(f)
+    return out
+
+
 def content_steps(L, track: Any, spec: dict, sid: str) -> list[dict]:
     steps: list[dict] = []
     for j, d in enumerate(_listify(spec.get("devices"))):
@@ -97,12 +133,14 @@ def content_steps(L, track: Any, spec: dict, sid: str) -> list[dict]:
     for j, a in enumerate(_listify(spec.get("audio"))):
         if isinstance(a, str):
             a = {"file": a}
-        args = {"track": track, "file": str(Path(a["file"]).expanduser()),
+        file, keep_name = for_live(a["file"])
+        args = {"track": track, "file": file,
                 "position": L.to_beats(a.get("bar"), a.get("beat")), "warp": a.get("warp", False)}
-        if a.get("name"):
-            args["name"] = a["name"]
+        if a.get("name") or keep_name:
+            args["name"] = a.get("name") or keep_name
         if a.get("slot") is not None:
-            args = {"track": track, "file": args["file"], "slot": a["slot"], "warp": a.get("warp", False)}
+            args = {"track": track, "file": args["file"], "slot": a["slot"], "warp": a.get("warp", False),
+                    **({"name": args["name"]} if "name" in args else {})}
         steps.append({"id": f"a:{sid}:{j}", "op": "audio.import", "args": args})
     for j, m in enumerate(_listify(spec.get("midi"))):
         notes, length = midi_notes_from(m, L)

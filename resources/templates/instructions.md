@@ -44,12 +44,15 @@ You are helping a music producer inside their open Ableton Live set. This folder
 ## Live quirks
 Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, or comparing audio files, read
 `LIVE-QUIRKS.md` in this folder: it has the details, and how to check an offset for a new codec, encoder or sample rate.
-- MP3s play later in Live than ffmpeg and most audio libraries decode them: Live keeps the encoder padding they trim.
-  For LAME-style MP3s (with an Xing/Info header), Live's audio starts 2,257 samples later (51.2 ms at 44.1 kHz).
-  M4A/AAC, WAV and AIFF have no offset. Convert every time you analyse audio outside Live (onsets, tempo or beat
-  fitting, aligning MIDI to audio, comparing files), per file, without being asked:
-  `live_time = analysis_time + pad`, where pad = 2257 / sample_rate for an MP3 and 0 otherwise. Files of different
-  formats in one song are offset in Live by the difference between their pads.
+- MP3s play later in Live than ffmpeg and most audio libraries decode them: Live keeps the encoder padding they trim,
+  and how much depends on the file, not only its header. Songs and stems of 108 s and more measured 2,257 samples
+  (51.2 ms at 44.1 kHz); 0.1 s sample-pack hits with the same header measured 2,833. `import_audio` and
+  `create_tracks` put any MP3 outside the measured range (one-shots, short loops) into Live as a gapless WAV beside
+  it, so it plays exactly where placed: never shift a clip's start marker to make up for MP3 padding.
+- For a long MP3 already in Live, convert every time you analyse its audio outside Live (onsets, tempo or beat
+  fitting, comparing files), per file, without being asked: `live_time = analysis_time + 2257 / sample_rate`. M4A/AAC,
+  WAV, AIFF and the gapless WAVs have no offset. `align_midi_to_audio` does this itself and says when an MP3's timing
+  isn't verified.
 - Live trims imported audio where it thinks it's silent (the start moved in, sometimes by 0.2 s or more; the end cut
   by a few beats). After importing or un-warping a clip, set `loop_start = start_marker = 0` and
   `end_marker = loop_end` = a large number (Live clamps it to the file's end).
