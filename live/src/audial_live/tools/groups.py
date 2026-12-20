@@ -37,22 +37,25 @@ def make_group_impl(L, name: str, tracks: list[dict], color, template, index=Non
     else:  # the cheapest copy: the group with the fewest tracks inside
         tpl = min(groups, key=lambda g: (len(_descendants(rows, g["i"])), -g["i"]))
     old_kids = _descendants(rows, tpl["i"])
+    specs = tracks or [{"kind": "audio", "name": "Audio"}]
+    # every track's steps before anything changes in Live: one that can't be made (an MP3 that can't be placed
+    # exactly) must not leave a copied group behind. Made in reverse at the top of the group, for the request's order.
+    made = []
+    for i in reversed(range(len(specs))):
+        spec = dict(specs[i], group=obj("grp/$obj"), position="start")
+        spec.pop("index", None)
+        made += track_steps(L, spec, f"t{i}")
     first = {"track": tpl["i"]}
     steps = [{"id": "g", "op": "track.duplicate", "args": {**first, "name": name}}]
     res = L.batch(steps)["steps"]["g"]
     gi = res["index"]
     copy_kids = list(range(gi + 1, gi + 1 + len(old_kids)))
     copied_top = [k for k, old in zip(copy_kids, old_kids) if rows[old].get("group") == tpl["i"]]
-    specs = tracks or [{"kind": "audio", "name": "Audio"}]
     steps = [{"id": f"old{j}", "op": "find", "args": {"target": {"track": k}}} for j, k in enumerate(copied_top)]
     steps.append({"id": "grp", "op": "find", "args": {"target": {"track": gi}}})
     if color is not None:
         steps.append({"op": "track.set", "args": {"track": obj("grp/$obj"), "props": {"color": color}}})
-    # create in reverse at the top of the group so the final order matches the request
-    for i in reversed(range(len(specs))):
-        spec = dict(specs[i], group=obj("grp/$obj"), position="start")
-        spec.pop("index", None)
-        steps += track_steps(L, spec, f"t{i}")
+    steps += made
     steps += [{"op": "track.delete", "args": {"track": obj(f"old{j}/$obj")}} for j in range(len(copied_top))]
     steps.append({"id": "info", "op": "track.info", "args": {"track": obj("grp/$obj"), "include": ["devices"]}})
     out = L.batch(steps, timeout_s=300)["steps"]

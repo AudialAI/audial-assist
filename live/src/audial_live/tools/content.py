@@ -105,8 +105,9 @@ def for_live(path: str | Path) -> tuple[str, str | None]:
         return str(audio_io.gapless_wav(p)), p.stem
     except ValueError as e:
         raise LiveError("BAD_ARGS", f"{e}. Convert {p.name} to WAV first. Nothing was placed.") from None
-    except OSError as e:
-        raise LiveError("BAD_ARGS", f"Couldn't write the WAV to place {p.name} exactly beside it ({e.strerror or e}). "
+    except (OSError, RuntimeError) as e:  # soundfile's LibsndfileError is a RuntimeError
+        why = getattr(e, "strerror", None) or str(e)
+        raise LiveError("BAD_ARGS", f"Couldn't write the WAV to place {p.name} exactly beside it ({why}). "
                                     "Move it to a folder you can write to. Nothing was placed.") from None
 
 

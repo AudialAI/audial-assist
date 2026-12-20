@@ -136,3 +136,33 @@ def test_a_wav_imports_as_it_is(tool, stack, tmp_path):
     stack.song.create_audio_track(-1)
     out = tool("import_audio", files=[str(wav)], track=0, beat=0)
     assert stack.song.tracks[0].arrangement_clips[0].file_path == str(wav) and "note" not in out
+
+
+def test_a_refused_decode_into_a_new_group_leaves_no_group(tool, stack, tmp_path, monkeypatch):
+    from audial_live import audio_io
+    s = stack.song
+    s.create_group_for_test(0, "Template", ["audio"])
+    clap = _mp3(tmp_path, "clap", 0.1)
+
+    def refuse(src):
+        raise ValueError("clap.mp3 decoded to 1 samples, but its tag says 2")
+    monkeypatch.setattr(audio_io, "gapless_wav", refuse)
+    names = [t.name for t in s.tracks]
+    err = tool.fails("import_audio", files=[clap], group="Claps", bar=1)
+    assert "Nothing was placed" in err
+    assert [t.name for t in s.tracks] == names
+
+
+def test_a_folder_that_cant_be_written_says_so(tool, stack, tmp_path):
+    import os
+    stack.song.create_audio_track(-1)
+    pack = tmp_path / "pack"
+    pack.mkdir()
+    clap = _mp3(pack, "clap", 0.1)
+    os.chmod(pack, 0o555)
+    try:
+        err = tool.fails("import_audio", files=[clap], track=0, bar=1)
+    finally:
+        os.chmod(pack, 0o755)
+    assert "folder you can write to" in err and "Nothing was placed" in err
+    assert not stack.song.tracks[0].arrangement_clips
