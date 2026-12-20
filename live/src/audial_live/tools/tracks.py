@@ -110,9 +110,17 @@ def register(mcp, live):
 
     @mcp.tool(title="Duplicate a track", annotations=WRITE)
     @guarded
-    def duplicate_track(track: TrackRef, name: str | None = None) -> dict:
-        """Duplicate a track (a group comes with its tracks). Returns the copy's index."""
-        return live().call("track.duplicate", **drop_none({"track": track, "name": name}))
+    def duplicate_track(
+        track: TrackRef,
+        name: str | None = None,
+        clips: Annotated[bool, Field(description="false: the copy without the original's clips (to play new notes "
+                                                 "with this track's sound)")] = True,
+    ) -> dict:
+        """Duplicate a track (a group comes with its tracks). Returns the copy's index, its clip count and how its
+        devices compare with the original's: `devices.match`, and each difference (a device missing, parameters Live
+        lists on only one of them, values that differ). A copy that doesn't match isn't an exact copy."""
+        return live().call("track.duplicate", **drop_none({"track": track, "name": name,
+                                                          "clips": None if clips else False}))
 
     @mcp.tool(title="Read a track", annotations=READ)
     @guarded

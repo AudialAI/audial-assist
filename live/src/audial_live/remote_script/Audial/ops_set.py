@@ -499,20 +499,130 @@ def op_track_delete(ctx, a):
     return None
 
 
+def _param_list(dv):
+    out = []
+    for p in dv.parameters:
+        try:
+            out.append((str(p.name), float(p.value)))
+        except Exception:
+            pass
+    return out
+
+
+def _compare_devices(orig, copy, prefix=""):
+    """How a copy's devices compare with the original's, by position, racks' chains included: a list of differences
+    (empty when they match). A parameter Live lists on only one of them is a difference, whatever its value: P05a's
+    copy listed ten fewer on a Simpler, and why isn't known."""
+    diffs = []
+    orig, copy = list(orig), list(copy)
+    for k in range(max(len(orig), len(copy))):
+        if k >= len(copy):
+            diffs.append({"device": prefix + _safe_name(orig[k]), "missing_on_copy": True})
+            continue
+        if k >= len(orig):
+            diffs.append({"device": prefix + _safe_name(copy[k]), "only_on_copy": True})
+            continue
+        do, dc = orig[k], copy[k]
+        path = prefix + _safe_name(do)
+        if _safe_name(do) != _safe_name(dc) or getattr(do, "class_name", None) != getattr(dc, "class_name", None):
+            diffs.append({"device": path, "copy_is": _safe_name(dc)})
+            continue
+        po, pc = _param_list(do), _param_list(dc)
+        left = [n for n, _ in pc]
+        only_o = []
+        for n, _ in po:
+            if n in left:
+                left.remove(n)
+            else:
+                only_o.append(n)
+        right = [n for n, _ in po]
+        only_c = []
+        for n, _ in pc:
+            if n in right:
+                right.remove(n)
+            else:
+                only_c.append(n)
+        copies = {}
+        for n, v in pc:
+            copies.setdefault(n, []).append(v)
+        differ = []
+        for n, v in po:
+            if copies.get(n):
+                w = copies[n].pop(0)
+                if abs(v - w) > 1e-9:
+                    differ.append({"name": n, "original": v, "copy": w})
+        d = {"device": path}
+        if len(po) != len(pc):
+            d["parameters"] = {"original": len(po), "copy": len(pc)}
+        if only_o:
+            d["only_on_original"] = only_o
+        if only_c:
+            d["only_on_copy"] = only_c
+        if differ or len(d) > 1:
+            d["values_differ"] = differ
+        if len(d) > 1:
+            diffs.append(d)
+        co, cc = list(getattr(do, "chains", []) or []), list(getattr(dc, "chains", []) or [])
+        for n in range(max(len(co), len(cc))):
+            if n >= len(cc) or n >= len(co):
+                diffs.append({"device": path, "chains": {"original": len(co), "copy": len(cc)}})
+                break
+            diffs += _compare_devices(co[n].devices, cc[n].devices, "%s > %s > " % (path, _safe_name(co[n])))
+    return diffs
+
+
+def _clip_count(t):
+    n = len(list(getattr(t, "arrangement_clips", []) or []))
+    return n + sum(1 for s in t.clip_slots if _safe_bool(lambda: s.has_clip))
+
+
 def op_track_duplicate(ctx, a):
+    """Duplicate a track (a group with its tracks). Replies with the copy and how its devices compare with the
+    original's (`devices`: match, differences). clips=false: the copies lose the clips Live copied, in this same step,
+    so nothing plays twice even if the work stops here; a clip Live won't delete leaves that copy muted and an error."""
     song = ctx.song
     t = find_track(ctx, a.get("track"))
     i = _track_index(song, t)
     if i is None:
         raise OpError("BAD_ARGS", "only regular tracks can be duplicated")
-    n_kids = len(_descendants(song, t)) if _safe_bool(lambda: t.is_foldable) else 0
+    kids = _descendants(song, t) if _safe_bool(lambda: t.is_foldable) else []
     song.duplicate_track(i)
-    j = i + 1 + n_kids
+    j = i + 1 + len(kids)
     nt = song.tracks[j]
     if a.get("name") is not None:
         nt.name = str(a["name"])
     touch(ctx, nt)
-    return {"ref": ctx.reg.ref(nt), "index": j, "name": _safe_name(nt)}
+    pairs = [(t, nt)] + [(k, song.tracks[j + 1 + n]) for n, k in enumerate(kids)]
+    diffs = []
+    for o, c in pairs:
+        prefix = "" if o is t else "%s: " % _safe_name(c)
+        diffs += _compare_devices(o.devices, c.devices, prefix)
+    if a.get("clips") is False:
+        for _, c in pairs:
+            errors = []
+            for clip in list(getattr(c, "arrangement_clips", []) or []):
+                try:
+                    c.delete_clip(clip)
+                except Exception as e:
+                    errors.append(str(e))
+            for slot in c.clip_slots:
+                if _safe_bool(lambda: slot.has_clip):
+                    try:
+                        slot.delete_clip()
+                    except Exception as e:
+                        errors.append(str(e))
+            left = _clip_count(c)
+            if left:
+                try:
+                    c.mute = True
+                except Exception:
+                    pass
+                raise OpError("LIVE_ERROR", "Made the copy %r (#%d, index %d), but %d of the copy's clips are still "
+                              "on it (Live: %s). The copy is muted so nothing plays twice: delete those clips or the "
+                              "copy, then unmute it." % (_safe_name(c), ctx.reg.ref(c), j, left,
+                                                        "; ".join(sorted(set(errors))) or "it didn't delete them"))
+    return {"ref": ctx.reg.ref(nt), "index": j, "name": _safe_name(nt),
+            "devices": {"match": not diffs, "differences": diffs}, "clips_on_copy": sum(_clip_count(c) for _, c in pairs)}
 
 
 _ROUTING_ALIASES = {"master": "main", "main": "master"}  # Live 12 renamed the Master track "Main"

@@ -689,8 +689,33 @@ class SongView(LiveObj):
         self._selected = t
 
 
+def _copy_param(p):
+    q = DeviceParameter(p.name, p.value, p.min, p.max, p.is_quantized, list(p.value_items), p._display)
+    q.original_name, q.default_value, q.is_enabled = p.original_name, p.default_value, p.is_enabled
+    return q
+
+
+def _copy_device(d, hides):
+    """A device as Live's duplicate_track copies it: same class, chains and parameter values, less any parameters
+    `hides` names for it (Song.duplicate_hides: P05a's copy listed ten fewer)."""
+    c = Device.__new__(Device)
+    LiveObj.__init__(c)
+    c.name, c.class_name, c.class_display_name, c.type = d.name, d.class_name, d.class_display_name, d.type
+    gone = set(hides.get(d.name, ()))
+    c.parameters = Vector(_copy_param(p) for p in d.parameters if p.name not in gone)
+    c.chains = Vector()
+    for ch in d.chains:
+        nc = Chain(ch.name, [_copy_device(x, hides) for x in ch.devices])
+        nc.mute, nc.solo = ch.mute, ch.solo
+        c.chains.append(nc)
+    c.drum_pads = Vector(d.drum_pads)
+    c.can_have_chains, c.can_have_drum_pads, c.is_active = d.can_have_chains, d.can_have_drum_pads, d.is_active
+    return c
+
+
 class Song(LiveObj):
     __module__ = "Live.Song"
+    duplicate_hides: dict = {}  # device name → parameter names Live doesn't list on a duplicated track's copy
 
     def __init__(self, n_scenes=8):
         LiveObj.__init__(self)
@@ -789,7 +814,15 @@ class Song(LiveObj):
         at = index + 1 + len(members)
         c = Track(self, t.kind, t.name)
         c.group_track = t.group_track
-        c.devices = Vector(Device(d.name) for d in t.devices)
+        c.devices = Vector(_copy_device(d, self.duplicate_hides) for d in t.devices)
+        c.mute = t.mute
+        for k, slot in enumerate(t.clip_slots):  # Live copies the clips too (P05a: all 50)
+            if slot.has_clip and k < len(c.clip_slots):
+                sc = slot.clip._clone(c.clip_slots[k], 0.0)
+                sc.is_arrangement_clip = False
+                c.clip_slots[k].clip = sc
+        for clip in t.arrangement_clips:
+            c.arrangement_clips.append(clip._clone(c, clip.start_time))
         self.tracks.insert(at, c)
         for j, m in enumerate(members):
             mc = Track(self, m.kind, m.name)
