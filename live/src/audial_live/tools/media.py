@@ -701,7 +701,7 @@ def _export_prepare(L, file, tracks, start_bar, end_bar, start_beat, end_beat, t
     targets = _export_targets(file, [_safe_file(n) for n in names])
     saved = {k: song.get(k) for k in ("loop", "loop_start", "loop_length", "punch_in", "punch_out", "metronome",
                                       "arrangement_overdub", "current_song_time", "record_mode")}
-    saved_arms = {t["i"]: t["arm"] for t in snap["tracks"] if "arm" in t}
+    saved_arms = {t["ref"]: t["arm"] for t in snap["tracks"] if "arm" in t}  # by identity: tracks may move
     # Live records silence from a track input while the recorder is muted by someone else's solo, so when anything
     # is soloed the recorders and their sources join the solo for the length of the export.
     solo_in = bool(sources) and any(t.get("solo") for t in snap["tracks"] + snap.get("returns", []))
@@ -710,7 +710,8 @@ def _export_prepare(L, file, tracks, start_bar, end_bar, start_beat, end_beat, t
                          for r in saved_solos]
     # Recording in the arrangement also records into every armed track — and into the selected MIDI track when
     # Live's auto-arm is on — overwriting its clips over the range. So disarm everything and select a recorder.
-    steps += [{"op": "track.set", "args": {"track": i, "props": {"arm": False}}} for i, a in saved_arms.items() if a]
+    steps += [{"op": "track.set", "args": {"track": {"$obj": r}, "props": {"arm": False}}}
+              for r, a in saved_arms.items() if a]
     try:
         selected = L.call("find", target="song_view.selected_track")["$obj"]
     except LiveError:
@@ -769,8 +770,8 @@ def _cleanup_export(L, saved: dict, saved_arms: dict, refs: list | None = None, 
               "current_song_time"):
         if saved.get(k) is not None:
             steps.append({"op": "lom.set", "args": {"target": "song", "props": {k: saved[k]}}, "optional": True})
-    for i, armed in saved_arms.items():
-        steps.append({"op": "track.set", "args": {"track": i, "props": {"arm": armed}}, "optional": True})
+    for r, armed in saved_arms.items():
+        steps.append({"op": "track.set", "args": {"track": {"$obj": r}, "props": {"arm": armed}}, "optional": True})
     try:
         L.batch(steps, stop_on_error=False)
     except LiveError:

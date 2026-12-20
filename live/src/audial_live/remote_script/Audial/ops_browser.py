@@ -2,7 +2,7 @@
 from collections import deque
 
 from .dispatch import NOT_YET, OpError, Pending
-from .lom import _index, _safe_name, find_slot, find_track
+from .lom import _index, _safe_name, arm_states, find_slot, find_track, restore_arms
 
 ROOTS = ("user_library", "current_project", "sounds", "drums", "instruments", "audio_effects", "midi_effects",
          "plugins", "max_for_live", "samples", "clips", "packs", "user_folders")
@@ -210,6 +210,9 @@ def _find_item(ctx, item, deadline):
     return None
 
 
+LOAD_ARM_SETTLE_S = 0.2  # after a load, how long Live's arming of the track is watched for and undone
+
+
 def op_load(ctx, a):
     """Load a browser item onto a track (devices, presets, .vstpreset) or into a session slot (samples, clips)."""
     song = ctx.song
@@ -221,7 +224,8 @@ def op_load(ctx, a):
     if item_spec is None:
         raise OpError("BAD_ARGS", "item must be a browser uri or {root, path}")
     b = ctx.app.browser
-    state = {"phase": "find", "search": None, "item": None, "before": None, "view": None}
+    state = {"phase": "find", "search": None, "item": None, "before": None, "view": None, "arms": None,
+             "done_at": None}
 
     def start(item):
         # A track inside a folded group can't be selected: unfold its groups first.
@@ -238,6 +242,7 @@ def op_load(ctx, a):
             state["before"] = bool(slot.has_clip)
         else:
             state["before"] = len(track.devices)
+        state["arms"] = arm_states(ctx)
         b.load_item(item)
         state["item"] = item
         state["phase"] = "wait"
@@ -248,6 +253,8 @@ def op_load(ctx, a):
         return len(track.devices) != state["before"]
 
     def restore():
+        if state["arms"] is not None:
+            restore_arms(ctx, state["arms"])
         if state["view"] and state["view"] != "Session":
             try:
                 ctx.app.view.focus_view(state["view"])
@@ -304,6 +311,12 @@ def op_load(ctx, a):
                 raise OpError("BAD_ARGS", "%r can't be loaded (it is a folder?)" % _safe_name(item))
             start(item)
         if done():
+            # Live may arm the track as the instrument lands: give it a moment, then put the arms back
+            if state["done_at"] is None:
+                state["done_at"] = ctx.clock()
+            restore_arms(ctx, state["arms"])
+            if ctx.clock() - state["done_at"] < LOAD_ARM_SETTLE_S:
+                return NOT_YET
             return result()
         return NOT_YET
 

@@ -715,6 +715,7 @@ class Song(LiveObj):
         self.session_record = False
         self.arrangement_overdub = False
         self.punch_in = self.punch_out = False
+        self.exclusive_arm = True  # Live's Exclusive Arm preference (on by default); the API can't change it
         self.song_length = 0.0
         self.is_counting_in = False
         self.can_undo = self.can_redo = False
@@ -972,6 +973,7 @@ class Browser(LiveObj):
                 BrowserItem("Broken.vstpreset", kind="nothing"),
             ])])]),
             BrowserItem("Samples", [BrowserItem("kick.wav", kind="sample")]),
+            BrowserItem("Stuck", [BrowserItem("Stuck Synth.adg", kind="arms_only")]),
         ])
         self.sounds = BrowserItem("Sounds", [])
         self.drums = BrowserItem("Drums", [])
@@ -981,19 +983,47 @@ class Browser(LiveObj):
         self.user_folders = Vector()
         self.previewing = None
 
+    INSTRUMENTS = ("Operator", "Drift", "Vital", "Serum 2", "Simpler")
+    arm_on_load = True  # like Live 12 (P01a, P10, P25): see _instrument
+
     def load_item(self, item):
         song = self._app.song
+        t = song.view.selected_track
         if item.kind == "sample":
-            if self._app.view.focused_document_view != "Session":
-                return  # needs a clicked insert point in the arrangement: nothing happens
-            slot = song.view.highlighted_clip_slot
-            slot.clip = Clip(slot, False, file_path="/fake/" + item.name, seconds=1.0)
-            return
+            if self._app.view.focused_document_view == "Session":
+                slot = song.view.highlighted_clip_slot
+                slot.clip = Clip(slot, False, file_path="/fake/" + item.name, seconds=1.0)
+            elif t is not None and t.kind == "midi":
+                self._instrument(t, "Simpler")  # like Live (P01a): a sample dropped on a MIDI track becomes a Simpler
+            return  # on an audio track it needs a clicked insert point in the arrangement: nothing happens
         if item.kind == "nothing":
             return
-        t = song.view.selected_track
+        if item.kind == "arms_only":  # a Live that arms the track for an instrument that then never appears
+            self._arm(t)
+            return
         name = {"preset": "Vital"}.get(item.kind, item.name)
+        if t.kind == "midi" and name in self.INSTRUMENTS:
+            self._instrument(t, name)
+        else:
+            t.devices.append(Device(name))
+
+    def _instrument(self, t, name):
+        """Like Live 12 in the December 20 runs: an instrument loaded onto an empty MIDI track arms it, and with
+        Exclusive Arm on that disarms every other track (P01a, P10, P25; not P16 or P20, whose tracks had a clip)."""
+        empty = not len(t.devices) and not len(t.arrangement_clips) and not any(x.has_clip for x in t.clip_slots)
         t.devices.append(Device(name))
+        if empty:
+            self._arm(t)
+
+    def _arm(self, t):
+        song = self._app.song
+        if not Browser.arm_on_load or not t.can_be_armed:
+            return
+        if song.exclusive_arm:
+            for o in song.tracks:
+                if o is not t and o.can_be_armed:
+                    o.arm = False
+        t.arm = True
 
     def preview_item(self, item):
         self.previewing = item
@@ -1055,6 +1085,15 @@ class WarpMarker(object):
         self.beat_time = beat_time
 
 
+def _arm_exclusively(song, t):
+    """Live arms the track a conversion makes; with Exclusive Arm on, that disarms the others (P02b)."""
+    if song.exclusive_arm:
+        for o in song.tracks:
+            if o is not t and o.can_be_armed:
+                o.arm = False
+    t.arm = True
+
+
 class Conversions(object):
     """Live 12's Conversions. Like Live, the audio-to-MIDI conversions run in the background: the new MIDI track
     (armed, with an Instrument Rack and a clip of the whole source clip) appears `delay_ticks` ticks later."""
@@ -1087,7 +1126,7 @@ class Conversions(object):
             at = song.tracks.index(src) + 1 if src in song.tracks else len(song.tracks)
             t = song.create_midi_track(at)
             t.name = "%d-%s to MIDI" % (at + 1, label)
-            t.arm = True
+            _arm_exclusively(song, t)
             t.devices.append(Device("%s to MIDI" % label))
             c = t.create_midi_clip(clip.start_time, clip.length)
             c.add_new_notes([MidiNoteSpecification(pitch=60, start_time=0.0, duration=0.5, velocity=100)])
@@ -1099,7 +1138,7 @@ class Conversions(object):
         def add():
             t = song.create_midi_track(-1)
             t.name = "Simpler"
-            t.arm = True
+            _arm_exclusively(song, t)
             t.devices.append(Device("Simpler"))
             t.create_midi_clip(clip.start_time, clip.length)
         self._later(add)

@@ -2,7 +2,7 @@
 import os
 
 from .dispatch import NOT_YET, OpError, Pending
-from .lom import _safe_name, clip_of, find_slot, find_track, resolve, walk
+from .lom import _safe_name, arm_states, clip_of, find_slot, find_track, resolve, restore_arms, walk
 from .ops_set import _clip_info, _track_row
 
 AUDIO_EXTS = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".mp4", ".aac", ".alac", ".caf")
@@ -310,8 +310,9 @@ def op_convert(ctx, a):
     """Live 12's Conversions module (Convert Drums/Harmony/Melody to New MIDI Track, Simpler conversions).
 
     Live converts in the background and adds the new track later, so the reply waits for that track (it is not a
-    no-op when Live hasn't finished yet). Live arms the track it makes; it is disarmed here so it doesn't record or
-    take the keyboard. While a conversion is unfinished, another one is refused.
+    no-op when Live hasn't finished yet). Live arms the track it makes, which with Exclusive Arm disarms the user's:
+    the new track is disarmed here and every other track's arm put back. While a conversion is unfinished, another
+    one is refused.
     """
     kind = a.get("kind")
     if kind not in _CONVERSIONS:
@@ -334,6 +335,7 @@ def op_convert(ctx, a):
                                   "its track yet. Don't convert again: check the track list for the new track in a "
                                   "moment." % int(now - busy["at"]))
     before = set(ctx.reg.ref(t) for t in song.tracks)
+    arms = arm_states(ctx)
     ctx.cache["convert"] = {"tracks": len(before), "at": now}
     try:
         if kind == "slices_to_drum_rack":
@@ -372,14 +374,9 @@ def op_convert(ctx, a):
         ctx.cache.pop("convert", None)
         rows = []
         tracks = list(song.tracks)
+        changed = set(restore_arms(ctx, arms, lost_only=True))  # new tracks disarmed, the user's re-armed
         for t in new:
-            disarmed = False
-            try:
-                if t.can_be_armed and t.arm:
-                    t.arm = False
-                    disarmed = True
-            except Exception:
-                pass
+            disarmed = ctx.reg.ref(t) in changed
             i = next((k for k, x in enumerate(tracks) if ctx.reg.ref(x) == ctx.reg.ref(t)), None)
             row = _track_row(ctx, t, i, {}, {"clips"})
             row["disarmed"] = disarmed

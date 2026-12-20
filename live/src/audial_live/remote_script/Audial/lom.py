@@ -906,3 +906,56 @@ OPS = {
     "param.set": op_param_set,
     "params.set": op_params_set,
 }
+
+
+def arm_states(ctx):
+    """{track ref: armed} for every track that can be armed: Live's record arm, by track identity (not index)."""
+    out = {}
+    for t in ctx.song.tracks:
+        try:
+            if t.can_be_armed:
+                out[ctx.reg.ref(t)] = bool(t.arm)
+        except Exception:
+            pass
+    return out
+
+
+def restore_arms(ctx, saved, lost_only=False):
+    """Put back the record arm of every track in `saved` (from arm_states) that has changed since, and disarm any
+    armed track made since. Live arms an empty MIDI track an instrument is loaded onto, and a converted track, and
+    with Exclusive Arm on that disarms the user's track (P01a, P02b, P10, P25).
+
+    lost_only: for a long wait, during which the user may arm or disarm tracks themselves: only re-arm tracks that
+    were armed and aren't, and only when a track made since was armed (Live moving the arm to it). Returns the refs
+    it changed."""
+    tracks = []
+    for t in list(ctx.song.tracks):
+        try:
+            if t.can_be_armed:
+                tracks.append((t, ctx.reg.ref(t)))
+        except Exception:
+            pass
+    moved = any(ref not in saved and _armed(t) for t, ref in tracks)
+    changed = []
+    for t, ref in tracks:
+        try:
+            now = bool(t.arm)
+            if ref not in saved:
+                want = False
+            elif lost_only:
+                want = True if (moved and saved[ref] and not now) else now
+            else:
+                want = saved[ref]
+            if now != want:
+                t.arm = want
+                changed.append(ref)
+        except Exception:
+            pass
+    return changed
+
+
+def _armed(t):
+    try:
+        return bool(t.arm)
+    except Exception:
+        return False
