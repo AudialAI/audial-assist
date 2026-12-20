@@ -293,8 +293,9 @@ def _flag(code: str, message: str) -> dict:
 
 def _part(r: _Read, res: pipeline.PairResult, plan: _Plan, dry_run: bool) -> dict:
     """The report for one pair; moved / median / max / lengths count the notes where they end up (held notes at
-    their held positions). A refused clip is reported as a dry run would report it, plus "refused" (why nothing was
-    written, also as a flag)."""
+    their held positions). A dry run or a refused clip writes nothing, so it reports moved, lengths_changed = 0 and
+    every note kept, with what it would do in would_move / would_keep / would_change_lengths (P10: a refusal that
+    said "moved": 23 read like a write); a refused clip also has "refused" (why nothing was written, also a flag)."""
     refused = None
     if plan.refused:
         refused = (f"Nothing {'would be' if dry_run else 'was'} changed in this clip: {plan.refused}; move or extend "
@@ -326,15 +327,18 @@ def _part(r: _Read, res: pipeline.PairResult, plan: _Plan, dry_run: bool) -> dic
     m = plan.moved_ms
     out = {"clip": clip, "audio": f"{r.audio_track}: {os.path.basename(r.path)}", "kind": res.kind,
            "kind_reason": res.kind_reason, "method": res.method, "why": _would(res.method_reason, dry_run),
-           "moved": len(m), "kept": len(r.inside) - len(m) + hidden,
+           "moved": 0 if dry_run else len(m), "kept": len(r.inside) + hidden - (0 if dry_run else len(m)),
            "median_ms": round(stt.median(m), 1) if m else None,
-           "max_ms": round(max(m), 1) if m else None, "lengths_changed": plan.lengths_changed,
+           "max_ms": round(max(m), 1) if m else None, "lengths_changed": 0 if dry_run else plan.lengths_changed,
            "confidence": res.confidence, "flags": flags,
            # where the note-by-note pass started ("map" | "identity": the clip's own placement | "far" / "unsure" /
            # "none": nowhere, nothing moved), the share of its notes already on an attack (its position's check), and
            # whether the map was implausible (the placement z stays in the pipeline's stats: it gates nothing)
            "basis": res.stats.get("basis"), "placement_on_attack": res.stats.get("placement_on_attack"),
            "map_implausible": res.stats.get("map_implausible")}
+    if dry_run:
+        out.update(would_move=len(m), would_keep=len(r.inside) - len(m) + hidden,
+                   would_change_lengths=plan.lengths_changed)
     if refused:
         out["refused"] = refused
     return out

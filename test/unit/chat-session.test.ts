@@ -595,3 +595,42 @@ test("the app's gate answers Audial's jobs itself, or shows the free-run offer; 
   s.answer("b", "deny");
   expect(answers.at(-1)).toEqual(["b", "deny", undefined]); // the usual card: the CLI's own "The user clicked Deny."
 });
+
+test("after a failed step, a paid job in a turn the user asked to stop on errors is refused; cleanup still asks as usual", async () => {
+  // P06a: the binary .aiff Read failed (#5), then a paid split ran (#6), although the user said to stop on any error
+  const { stopGate } = await import("../../src/main/audial/gate");
+  const adapter = new FakeAdapter();
+  const answers: [string, string, string | undefined][] = [];
+  Object.assign(adapter, { answer: (id: string, d: string, reason?: string) => { answers.push([id, d, reason]); } });
+  const gate = (tool: string | undefined, turn?: Parameters<typeof stopGate>[0]) => {
+    if (!tool?.startsWith("mcp__audial__")) return { do: "pass" as const };
+    const stop = stopGate(turn);
+    return stop ? { do: "deny" as const, message: stop } : { do: "allow" as const };
+  };
+  const s = new ChatSession({ agent: "claude", adapter, logFile: path.join(tmpdir(), "stop.json"), gate });
+  const asked: unknown[] = [];
+  s.on("permission", (p) => asked.push(p));
+  await s.start(spec(null), {});
+  s.send("Split stems once on the .aiff. Stop on any error and report the exact failure.", []);
+  adapter.say({ type: "tool", id: "r", name: "Read", title: "Read a file", status: "error", output: "This tool cannot read binary files." });
+  adapter.say({ type: "permission", id: "p1", title: "Allow: Stem split", detail: "", canAlways: true, tool: "mcp__audial__stem_split" });
+  expect(answers).toHaveLength(1);
+  expect(answers[0][0]).toBe("p1");
+  expect(answers[0][1]).toBe("deny");
+  expect(answers[0][2]).toContain("Read a file: This tool cannot read binary files.");
+  // cleanup in Live is the usual card, for the user to answer
+  adapter.say({ type: "permission", id: "p2", title: "Allow: Delete tracks", detail: "", canAlways: true, tool: "mcp__audial-live__delete_tracks" });
+  expect(asked).toEqual([{ id: "p2", title: "Allow: Delete tracks" }]);
+  s.answer("p2", "once");
+  adapter.say({ type: "turn-end", stopped: false });
+  // the next turn starts afresh
+  s.send("OK, use the .aif instead and split it.", []);
+  adapter.say({ type: "permission", id: "p3", title: "Allow: Stem split", detail: "", canAlways: true, tool: "mcp__audial__stem_split" });
+  expect(answers.at(-1)).toEqual(["p3", "once", undefined]);
+  adapter.say({ type: "turn-end", stopped: false });
+  // no stop condition: a failure doesn't hold the job back
+  s.send("Split the stems of the .aiff.", []);
+  adapter.say({ type: "tool", id: "r2", name: "Read", title: "Read a file", status: "error", output: "binary" });
+  adapter.say({ type: "permission", id: "p4", title: "Allow: Stem split", detail: "", canAlways: true, tool: "mcp__audial__stem_split" });
+  expect(answers.at(-1)).toEqual(["p4", "once", undefined]);
+});

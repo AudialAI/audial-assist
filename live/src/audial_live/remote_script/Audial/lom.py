@@ -392,10 +392,35 @@ def _track_by_id(ctx, s):
 
 
 
+_QUOTES = (('"', '"'), ("'", "'"), (u"\u201c", u"\u201d"), (u"\u2018", u"\u2019"))
+
+
+def _unquoted(s):
+    """'"#12"' -> '#12' (the text inside one pair of wrapping quotes), else None."""
+    for a, b in _QUOTES:
+        if len(s) > len(a) + len(b) and s.startswith(a) and s.endswith(b):
+            return s[len(a):-len(b)].strip()
+    return None
+
+
 @_touching
 def find_track(ctx, spec):
     if _is_target(spec):
         return resolve(ctx, spec) if "track" not in spec else find_track(ctx, spec["track"])
+    if isinstance(spec, str):
+        try:
+            return _find_track(ctx, spec)
+        except OpError as e:
+            # P02a: an id or name the caller wrapped in an extra pair of quotes. A track really named with quotes
+            # was matched above; only what matched nothing is looked up again without them.
+            inner = _unquoted(spec.strip())
+            if e.code != "NOT_FOUND" or not inner:
+                raise
+            return find_track(ctx, inner)
+    return _find_track(ctx, spec)
+
+
+def _find_track(ctx, spec):
     song = ctx.song
     if isinstance(spec, str):
         s = spec.strip()

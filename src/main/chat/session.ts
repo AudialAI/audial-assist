@@ -10,6 +10,7 @@ import type { AgentId, LaunchSpec, Speed } from "../../shared/types";
 import type { ChatAdapter, ToolServer } from "./adapter";
 import { imageMime } from "./util";
 import { quotePath } from "../../shared/attach";
+import { turnSoFar, type TurnSoFar } from "./stops";
 
 /**
  * Events: "event" (seq: number, e: ChatEvent), "chat-id" (id), "turn-end" ({stopped}), "permission" ({id, title}),
@@ -23,7 +24,7 @@ export type ChatContext = string | { text: string; sent?: () => void };
  * or the card that offers one of Audial's jobs to a user without a plan (`declined`: what the assistant is told if the
  * user turns it down). See main/audial/gate.ts.
  */
-export type PermissionGate = (tool: string | undefined) =>
+export type PermissionGate = (tool: string | undefined, turn?: TurnSoFar) =>
   | { do: "pass" } | { do: "allow" } | { do: "deny"; message: string } | { do: "offer"; audial: AudialOffer; declined: string };
 
 /** A message sent while a reply runs. steered: handed to the assistant, which reads it after its current step. */
@@ -55,6 +56,8 @@ export class ChatSession extends EventEmitter {
   private queue: Waiting[] = [];
   /** Stop or ↑ is taking the queue back: nothing more is handed to the assistant meanwhile. */
   private takingBack = false;
+  /** Where the turn now running starts in the items (its first user message). */
+  private turnFrom = 0;
 
   /**
    * `context`: text to put before each message the assistant is sent (not shown in the chat). `steerContext`: the
@@ -112,7 +115,7 @@ export class ChatSession extends EventEmitter {
     if (this.dead && ev.type !== "turn-end") return;
     let e = ev;
     if (e.type === "permission" && this.gate) {
-      const g = this.gate(e.tool);
+      const g = this.gate(e.tool, turnSoFar(this.st, this.turnFrom));
       if (g.do === "allow") return this.adapter.answer(e.id, "once");
       if (g.do === "deny") return this.adapter.answer(e.id, "deny", g.message);
       if (g.do === "offer") {
@@ -161,6 +164,7 @@ export class ChatSession extends EventEmitter {
 
   /** Sends messages as one (each shows in the chat), with the context read first. */
   private deliver(msgs: Outgoing[]): void {
+    this.turnFrom = this.st.items.length;
     for (const m of msgs) this.apply({ type: "user", id: m.id, at: m.at, text: m.text, files: m.files });
     const text = msgs.map((m) => m.text).filter(Boolean).join("\n\n");
     const files = msgs.flatMap((m) => m.files).filter((f, i, all) => all.findIndex((g) => g.path === f.path) === i);

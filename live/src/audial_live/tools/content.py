@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from audial_live import install
+from audial_live import audio_io, install
 from audial_live.client import LiveError
 from audial_live.midi_io import read_midi
 
@@ -24,6 +24,10 @@ def stage_preset(path: str) -> tuple[str, str]:
     if ext in (".vital", ".serumpreset"):
         raise LiveError("BAD_ARGS", f"Live can't load {ext} files directly; save the preset from the synth as a "
                                     ".vstpreset (or use an Audial Resynth result, which comes as .vstpreset)")
+    if ext in audio_io.IMPORTABLE:
+        raise LiveError("BAD_ARGS", f"unsupported preset type {ext}: it is a sample, not a preset. To play it from "
+                                    "a Simpler, find it with browse and load it with load_browser_item; to place it "
+                                    "as a clip, use import_audio")
     if ext not in PRESET_EXTS:
         raise LiveError("BAD_ARGS", f"unsupported preset type {ext}; use one of {', '.join(PRESET_EXTS)}")
     ul = install.find_user_library()
