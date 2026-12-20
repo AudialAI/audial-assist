@@ -219,6 +219,14 @@ def _routing(t):
     return out
 
 
+METERS_STOPPED = ("Live is stopped: these meter values are not levels (meters show nothing, or the last level "
+                  "held, while nothing plays). Measure the audio instead (analyze_audio, or an export).")
+
+
+def _meters_note(ctx, inc):
+    return {"meters_note": METERS_STOPPED} if "meters" in inc and not _safe_bool(lambda: ctx.song.is_playing) else {}
+
+
 def op_snapshot(ctx, a):
     """The whole set in one read. include: clips, sends, routing, meters, scenes (default on), returns (default on)."""
     inc = set(a.get("include") or [])
@@ -226,6 +234,7 @@ def op_snapshot(ctx, a):
     tracks = list(song.tracks)
     index_of = {ctx.reg.ref(t): i for i, t in enumerate(tracks)}
     out = {"song": _song_info(ctx), "tracks": [_track_row(ctx, t, i, index_of, inc) for i, t in enumerate(tracks)]}
+    out.update(_meters_note(ctx, inc))
     if a.get("returns", True):
         out["returns"] = [
             dict(_track_row(ctx, t, i, {}, inc), letter=chr(65 + i)) for i, t in enumerate(song.return_tracks)
@@ -371,6 +380,7 @@ def op_track_info(ctx, a):
     if "meters" in inc:
         d.update(props(t, ("output_meter_left", "output_meter_right", "output_meter_level", "input_meter_left",
                            "input_meter_right", "input_meter_level"), reg))
+        d.update(_meters_note(ctx, inc))
     return d
 
 

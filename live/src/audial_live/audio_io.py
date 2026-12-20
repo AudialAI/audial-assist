@@ -104,11 +104,24 @@ def resample(x: np.ndarray, sr_in: int, sr_out: int) -> np.ndarray:
 
 
 BANDS = (31, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+FULL_SCALE = 32767 / 32768  # a sample at least this loud (either sign) is at the rail, in 16-bit terms
+
+
+def full_scale(x: np.ndarray) -> tuple[int, int]:
+    """(frames with any channel at full scale, the longest run of them in a row). One isolated rail sample isn't
+    sustained overload; both are counts to compare before and after, not a verdict."""
+    hot = np.any(np.abs(x) >= FULL_SCALE, axis=1)
+    n = int(hot.sum())
+    if not n:
+        return 0, 0
+    edges = np.diff(np.concatenate(([0], hot.astype(np.int8), [0])))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1)
+    return n, int((ends - starts).max())
 
 
 def analyze(path: str | Path, start_s: float = 0.0, seconds: float | None = None) -> dict:
-    """Loudness and spectrum of a file (or a region of it): peak / RMS dBFS, crest factor, energy per octave band,
-    spectral centroid, dominant frequency, stereo correlation."""
+    """Loudness and spectrum of a file (or a region of it): peak / RMS dBFS, crest factor, full-scale frames and their
+    longest run, energy per octave band, spectral centroid, dominant frequency, stereo correlation."""
     data, sr = sf.read(str(path), always_2d=True, dtype="float32")
     a = max(0, int(start_s * sr))
     b = len(data) if seconds is None else min(len(data), a + int(seconds * sr))
@@ -138,4 +151,5 @@ def analyze(path: str | Path, start_s: float = 0.0, seconds: float | None = None
     return {"seconds": round(len(x) / sr, 4), "sample_rate": sr, "channels": x.shape[1], "peak_dbfs": db(peak),
             "rms_dbfs": db(rms), "crest_db": round(db(peak) - db(rms), 2) if peak > 0 and rms > 0 else None,
             "centroid_hz": round(float((freqs * spec).sum() / total), 1), "dominant_hz": round(float(freqs[np.argmax(spec)]), 1),
-            "bands_db_rel": bands, "stereo_correlation": corr, "silent": peak < 1e-5}
+            "bands_db_rel": bands, "stereo_correlation": corr, "silent": peak < 1e-5,
+            **dict(zip(("full_scale_frames", "longest_full_scale_run"), full_scale(x)))}
