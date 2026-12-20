@@ -390,6 +390,8 @@ SPAN_TAIL_S = 0.5  # audio kept past a warped part's end, so its last warp marke
 SETTLE_S = 3.0  # how long Live gets to report a clip's final length (P06a: it can report the old one at first)
 SETTLE_POLL_S = 0.05
 FIT_TOL = 1e-3  # beats: how close a placed clip's start, end and length must be to the ones asked for
+ROOM_TOL = 1e-6  # beats: the overlap that counts as touching, not overlapping (Live overwrites any real overlap)
+KEPT_FILE = "Its audio file stays at"
 SCRATCH_TRACK = "Audial scratch (safe to delete)"
 # what a placement must leave alone about every other clip on the track, and must copy exactly from its prepared clip
 _KEPT = ("name", "start_time", "end_time", "muted", "looping", "loop_start", "loop_end", "start_marker", "end_marker",
@@ -431,13 +433,17 @@ def _place_span(L, path: Path, track, bar, beat, end_bar, end_beat, like_clip, f
     file = _span_file(path, L, span)
     tail = SPAN_TAIL_S if warped and span.markers else 0.0
     try:
-        audio_io.cut(path, file, span.secs[0], span.seconds + tail)
+        audio_io.cut(path, file, span.secs[0], span.seconds + tail, at_most=True)  # never past the next clip
     except Exception as e:  # noqa: BLE001
         raise LiveError("LIVE_ERROR", f"Can't write {file}: {e}") from e
     try:
         out = _land(L, file, dest, span, warped, path.stem)
-    except BaseException:
-        file.unlink(missing_ok=True)
+    except BaseException as e:
+        # a clip left behind, or one Undo would bring back, still needs its audio
+        if isinstance(e, LiveError) and ("Couldn't take away" in e.message or "Live changed" in e.message):
+            e.message += f" {KEPT_FILE} {file}."
+        else:
+            file.unlink(missing_ok=True)
         raise
     out["file"] = str(file)
     out["seconds_in_file"] = [round(span.secs[0], 4), round(span.secs[1], 4)]
@@ -454,7 +460,7 @@ def _audio_track(L, track) -> dict:
 
 
 def _in_range(rows: list[dict], span) -> list[dict]:
-    return [r for r in rows if r["start"] < span.end - FIT_TOL and r["end"] > span.start + FIT_TOL]
+    return [r for r in rows if r["start"] < span.end - ROOM_TOL and r["end"] > span.start + ROOM_TOL]
 
 
 def _check_room(L, dest: dict, span) -> None:
@@ -625,13 +631,16 @@ def _copy_in(L, prep: dict, dest: dict, span, made: _Cleanup) -> dict:
             if "warp_markers" in diff:
                 what = (what + ", " if what else "") + "its warp markers"
             changed.append(f"'{b['name']}' (bar {L.to_bar(b['start_time']):g}): {what}")
+    if not changed and not new:
+        raise LiveError("LIVE_ERROR", "Live didn't copy the clip into the arrangement (no copy appeared).")
     if changed or len(new) != 1:
         extra = [f"a clip appeared at bar {L.to_bar(r['start']):g}" for r in new[1:]] if len(new) > 1 else []
         if not new:
             extra.append("no copy appeared")
         raise LiveError("LIVE_ERROR", "Live changed music next to it while copying it in: "
-                                      + "; ".join(changed + extra) + ". The copy was taken away; use Live's Undo to "
-                                      "restore the rest, and check the track.")
+                                      + "; ".join(changed + extra) + ". The copy was taken away. To put the rest back, "
+                                      "use Live's Undo until those clips are as they were (it brings the copy back "
+                                      "too: delete it after), and check the track.")
     copy = {"$obj": new[0]["ref"]}
     got = _settle(L, copy, span.end - span.start, span.start)
     off = [k for k in _COPIED if not _same(got.get(k), prep.get(k))]

@@ -219,3 +219,88 @@ def test_p06b_replacing_named_chops_keeps_the_clip_after_them(tool, stack, tmp_p
     assert len(placed) == 1 and (placed[0].start_time, placed[0].end_time) == (144.0, pytest.approx(176.0))
     assert [(c.start_time, c.end_time, c.start_marker) for c in kick.arrangement_clips if c.name == "after"] == after
     assert len(s.tracks) == 1
+
+
+@pytest.mark.parametrize("tempo,start,end", [(127.0, 144.0, 176.0), (127.0, 160.0, 169.0), (133.0, 32.0, 41.0)])
+def test_an_unwarped_part_ending_where_the_next_clip_starts_leaves_it_alone(tool, stack, tmp_path, tempo, start, end):
+    # the cut's sample count can't round up past the bars asked for: Live overwrites any overlap at all
+    s = stack.song
+    s.tempo = tempo
+    s.create_audio_track(-1).name = "Kick"
+    kick = s.tracks[0]
+    wav = write_wav(str(tmp_path / "after.wav"), seconds=8.0 * 60.0 / tempo, freq=80.0)
+    stack.client.call("audio.import", track=0, file=wav, position=end, warp=False)
+    kick.arrangement_clips[0].name = "after"
+    before = _state(kick)
+    drums = write_wav(str(tmp_path / "drums.wav"), seconds=60.0, freq=200.0)
+    out = tool("import_audio", files=[drums], track=0, from_seconds=0, beat=start, end_beat=end, warp=False)
+    new = _new_clips(kick, before)
+    assert len(new) == 1 and new[0].end_time <= end
+    assert new[0].end_time == pytest.approx(end, abs=1e-3) and "unchanged" in out["checked"]
+    assert sorted(x for x in _state(kick) if x[2] != new[0].name) == before
+
+
+def test_a_neighbour_reaching_a_hair_into_the_bars_is_refused(tool, stack, tmp_path):
+    s = stack.song
+    s.tempo = 120.0
+    s.create_audio_track(-1).name = "Kick"
+    kick = s.tracks[0]
+    wav = write_wav(str(tmp_path / "before.wav"), seconds=8.0005 * 60.0 / 120.0, freq=80.0)  # ends 0.0005 past 160
+    stack.client.call("audio.import", track=0, file=wav, position=152.0, warp=False)
+    kick.arrangement_clips[0].name = "before"
+    before = _state(kick)
+    drums = write_wav(str(tmp_path / "drums.wav"), seconds=60.0, freq=200.0)
+    err = tool.fails("import_audio", files=[drums], track=0, from_seconds=0, beat=160, end_beat=168, warp=False)
+    assert "'before'" in err and "Nothing was placed" in err
+    assert _state(kick) == before and len(s.tracks) == 1
+
+
+def _wavs(tmp_path):
+    return sorted(p.name for p in tmp_path.glob("drums bar*.wav"))
+
+
+def test_no_copy_appearing_is_not_called_a_change_to_the_music(tool, stack, tmp_path, monkeypatch):
+    drums = _song(stack, tmp_path)
+    kick = stack.song.tracks[1]
+    before = _state(kick)
+    monkeypatch.setattr(Track, "duplicate_clip_to_arrangement", lambda self, clip, t: None)
+    err = tool.fails("import_audio", files=[drums], track=1, like_clip={"track": 0, "arrangement": 0}, beat=160,
+                     end_beat=170)
+    assert "didn't copy" in err and "Nothing was placed and nothing else changed" in err
+    assert "Undo" not in err and "changed music" not in err
+    assert _state(kick) == before and _wavs(tmp_path) == []
+
+
+def test_when_live_changes_a_neighbour_its_file_is_kept_for_undo(tool, stack, tmp_path, monkeypatch):
+    drums = _song(stack, tmp_path)
+    kick = stack.song.tracks[1]
+    real = Track.duplicate_clip_to_arrangement
+
+    def and_trim(self, clip, t):
+        out = real(self, clip, t)
+        roller = [c for c in self.arrangement_clips if c.name == "roller"][0]
+        roller.end_marker -= 1.0  # what an overlap would do
+        return out
+    monkeypatch.setattr(Track, "duplicate_clip_to_arrangement", and_trim)
+    err = tool.fails("import_audio", files=[drums], track=1, like_clip={"track": 0, "arrangement": 0}, beat=160,
+                     end_beat=170)
+    assert "'roller'" in err and "Undo" in err
+    assert sorted(c.name for c in kick.arrangement_clips) == ["before", "roller"]  # the copy was taken away
+    assert len(_wavs(tmp_path)) == 1 and _wavs(tmp_path)[0] in err  # the clips Undo brings back still have audio
+
+
+def test_a_clip_cleanup_couldnt_remove_keeps_its_file(tool, stack, tmp_path, monkeypatch):
+    from fake_live import ClipSlot
+    drums = _song(stack, tmp_path)
+
+    def boom(self, clip, t):
+        raise RuntimeError("Live is busy")
+
+    def stuck(self):
+        raise RuntimeError("can't delete")
+    monkeypatch.setattr(Track, "duplicate_clip_to_arrangement", boom)
+    monkeypatch.setattr(ClipSlot, "delete_clip", stuck)
+    err = tool.fails("import_audio", files=[drums], track=1, like_clip={"track": 0, "arrangement": 0}, beat=160,
+                     end_beat=170)
+    assert "Couldn't take away" in err
+    assert len(_wavs(tmp_path)) == 1  # the clip left behind still plays its audio

@@ -1,6 +1,7 @@
 """Audio file helpers: inspect files for import, cut a recorded take to the exported range, export a clip offline."""
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -45,12 +46,13 @@ def write(path: str | Path, data: np.ndarray, sr: int, bit_depth: str = "24") ->
 
 
 def cut(src: str | Path, dest: str | Path, start_s: float, seconds: float, bit_depth: str = "24",
-        sample_rate: int | None = None) -> dict:
+        sample_rate: int | None = None, at_most: bool = False) -> dict:
     """Copy `seconds` of `src` from `start_s` into `dest` (pads with silence if the take is short, or before the
-    file's first sample when `start_s` is negative)."""
+    file's first sample when `start_s` is negative). at_most: never a sample longer than `seconds` (rounds the length
+    down), for a clip that must end where the next one starts."""
     data, sr = sf.read(str(src), always_2d=True, dtype="float32")
     a = int(round(start_s * sr))
-    n = int(round(seconds * sr))
+    n = int(math.floor(seconds * sr + 1e-6)) if at_most else int(round(seconds * sr))
     if a < 0:
         lead = np.zeros((min(-a, n), data.shape[1]), dtype=data.dtype)
         seg = np.concatenate([lead, data[0:max(0, a + n)]])
@@ -69,8 +71,8 @@ def gapless_wav(src: str | Path) -> Path:
     WAV beside it, for Live to play with no MP3 pad (align/livepad.py). Silence that is part of the audio stays. Named
     after the MP3; a WAV already there is never overwritten: one with this decode is reused, else " (2)", " (3)"...
 
-    Raises ValueError when the decode's length doesn't match the tag (a decoder that isn't gapless) and OSError when
-    the folder can't be written."""
+    Raises ValueError when the decode's length doesn't match the tag (a decoder that isn't gapless), and OSError or
+    soundfile's LibsndfileError (a RuntimeError) when the folder can't be written."""
     from audial_live.align import livepad
     src = Path(src)
     data, sr = sf.read(str(src), always_2d=True, dtype="float32")
