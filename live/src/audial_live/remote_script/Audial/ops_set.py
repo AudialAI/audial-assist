@@ -345,6 +345,10 @@ def op_track_info(ctx, a):
         except Exception:
             pass
         d["session_clips"] = slots
+        try:
+            d["slot_count"] = len(t.clip_slots)
+        except Exception:
+            pass
         arr = []
         try:
             for j, c in enumerate(t.arrangement_clips):

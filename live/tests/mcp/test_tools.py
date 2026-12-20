@@ -9,38 +9,7 @@ from fake_live import write_wav
 
 from audial_live import audio_io
 from audial_live import server as srv
-from audial_live.live import Live
 from audial_live.midi_io import read_midi
-
-
-@pytest.fixture
-def tool(stack, monkeypatch, tmp_path):
-    monkeypatch.setattr(srv, "_live", Live(stack.session))
-    monkeypatch.setenv("AUDIAL_LIVE_STORE", str(tmp_path / "store.json"))
-    from audial_live.tools import snapshots
-    monkeypatch.setattr(snapshots, "STORE", tmp_path / "store.json")
-
-    def call(_tool, **args):
-        res = asyncio.run(srv.mcp.call_tool(_tool, args))
-        if res.is_error:
-            raise AssertionError(res.content[0].text)
-        if res.structured_content is not None:
-            sc = res.structured_content
-            return sc.get("result", sc) if isinstance(sc, dict) and set(sc) == {"result"} else sc
-        return json.loads(res.content[0].text)
-
-    def fails(_tool, **args):
-        from mcp.server.mcpserver.exceptions import ToolError
-        try:
-            res = asyncio.run(srv.mcp.call_tool(_tool, args))
-        except ToolError as e:
-            return str(e)
-        assert res.is_error, "expected the tool to fail"
-        return res.content[0].text
-
-    call.fails = fails
-    yield call
-    srv._live.close()
 
 
 def test_status_and_get_set(tool, stack):
@@ -293,6 +262,7 @@ def _warped_song(stack, tmp_path, tempo=133.0):
     song = write_wav(str(tmp_path / "song.wav"), seconds=20.0)
     stack.client.call("audio.import", track=0, file=song, position=16.0, warp=True)
     c = s.tracks[0].arrangement_clips[0]
+    c.looping, c._arrangement_end = False, None  # Live imports it looped; the song clip here plays once
     c._warp_markers = [(0.0, 0.0), (40.0, 20.0)]
     c.end_marker = c.loop_end = 40.0
     return c
@@ -305,7 +275,8 @@ def test_import_a_stem_lined_up_with_its_warped_song_for_some_bars(tool, stack, 
     assert "warning" not in out
     assert out["clip"]["bar"] == 6.0 and out["clip"]["end_time"] == pytest.approx(32.0)  # stops at bar 9
     assert out["seconds_in_file"] == [2.0, 8.0]  # beats 20-32 of the song = 4-16 of the clip = 2-8 s of the file
-    assert audio_io.info(out["file"])["seconds"] == pytest.approx(6.0)
+    # the 6 s asked for and half a second more, so the last warp marker (at 6 s) lies inside the file
+    assert audio_io.info(out["file"])["seconds"] == pytest.approx(6.5)
     t = stack.song.tracks[1]
     assert t.name == "bass" and len(t.arrangement_clips) == 1
     c = t.arrangement_clips[0]
@@ -326,14 +297,14 @@ def test_import_a_stem_lined_up_with_an_unwarped_clip(tool, stack, tmp_path):
     assert out["clip"]["start_time"] == 12.0 and out["clip"]["end_time"] == pytest.approx(20.0)
 
 
-def test_a_clip_live_wont_warp_comes_back_muted_with_a_warning(tool, stack, tmp_path, monkeypatch):
+def test_a_clip_live_wont_warp_is_an_error_and_leaves_nothing(tool, stack, tmp_path, monkeypatch):
     import fake_live
     _warped_song(stack, tmp_path)
     monkeypatch.setattr(fake_live.Clip, "add_marker_takes", "nothing")
     stem = write_wav(str(tmp_path / "bass.wav"), seconds=20.0)
-    out = tool("import_audio", files=[stem], like_clip={"track": 0, "arrangement": 0}, bar=6, end_bar=9)
-    assert "didn't take its warp markers" in out["warning"] and "muted" in out["warning"]
-    assert out["clip"]["muted"] is True and stack.song.tracks[1].arrangement_clips[0].muted
+    err = tool.fails("import_audio", files=[stem], like_clip={"track": 0, "arrangement": 0}, bar=6, end_bar=9)
+    assert "didn't take the warp markers" in err and "Nothing was placed" in err
+    assert len(stack.song.tracks) == 1 and not (tmp_path / "bass bar 6 to 9.wav").exists()
 
 
 def test_import_part_of_a_file_from_an_offset_to_a_bar(tool, stack, tmp_path):
