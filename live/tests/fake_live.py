@@ -188,6 +188,7 @@ class Clip(LiveObj):
             self._end = math.ceil(beats / 4.0) * 4.0 if beats else float(length)
         self.end_marker = self._end
         self.loop_end = self._end
+        self._ready = True
 
     @property
     def warping(self):
@@ -196,22 +197,103 @@ class Clip(LiveObj):
     @warping.setter
     def warping(self, v):
         self._warping = bool(v)
-        if not self.is_midi_clip and not v:  # unwarped: markers become seconds; Live keeps the old end
-            pass
+        if not self.is_midi_clip and not v and self.__dict__.get("_ready"):
+            # unwarped: markers become seconds; Live keeps the old end marker, and (P06a, P06b) an arrangement
+            # clip's length follows its markers again
+            self._arrangement_end = None
+            self.looping = False
+
+    # Like Live (P06a): after a change to its markers, loop or warping, a clip can report its old length and end
+    # for a while. settle_ticks = how many ticks (0 = at once; float("inf") = never: a permanent mismatch).
+    settle_ticks = 0
+    _stale = None  # (length, end_time, tick it settles at) while Live still reports the old values
+
+    _SETTLING = ("end_marker", "loop_end", "start_marker", "loop_start", "warping", "looping")
+
+    def __setattr__(self, key, value):
+        if key in Clip._SETTLING and self.__dict__.get("_ready") and Clip.settle_ticks:
+            song = self._song()
+            if song is not None and self._stale is None:
+                object.__setattr__(self, "_stale", (self.length, self.end_time, song._ticks + Clip.settle_ticks))
+        object.__setattr__(self, key, value)
+
+    def _song(self):
+        p = self.canonical_parent
+        if isinstance(p, ClipSlot):
+            p = p.canonical_parent
+        return getattr(p, "song", None)
+
+    def _settled(self):
+        st = self._stale
+        if st is None:
+            return True
+        song = self._song()
+        if song is not None and song._ticks >= st[2]:
+            object.__setattr__(self, "_stale", None)
+            return True
+        return False
 
     @property
     def length(self):
+        if not self._settled():
+            return self._stale[0]
+        return self._length()
+
+    def _length(self):
         if self.is_audio_clip and not self.warping:
             return (self.end_marker - self.start_marker) * self._tempo / 60.0
         return self.loop_end - self.loop_start if self.looping else self.end_marker - self.start_marker
 
     @property
     def end_time(self):
+        if not self._settled():
+            return self._stale[1]
         if self._arrangement_end is not None:  # a looping clip drawn out in the arrangement (its loop repeats)
             return self._arrangement_end
         return self.start_time + self.length
 
     _arrangement_end = None
+
+    def _units_per_beat(self):
+        """Clip marker units per song beat: seconds for an unwarped audio clip, beats otherwise."""
+        return 60.0 / self._tempo if self.is_audio_clip and not self.warping else 1.0
+
+    def _trim_end(self, at):
+        """Like Live when something lands on its tail: the clip now stops at song beat `at`."""
+        if self._arrangement_end is not None:
+            self._arrangement_end = at
+            return
+        cut = (self.end_time - at) * self._units_per_beat()
+        self.end_marker -= cut
+        if not self.looping:
+            self.loop_end -= cut
+
+    def _trim_start(self, at):
+        """Like Live when something lands on its head: the clip now starts at song beat `at`, later in its audio."""
+        end = self.end_time
+        cut = (at - self.start_time) * self._units_per_beat()
+        self.start_time = at
+        self.start_marker += cut
+        if self.looping:
+            self._arrangement_end = end
+        else:
+            self.loop_start += cut
+
+    def _clone(self, parent, start_time):
+        """A copy of this clip in `parent`'s arrangement at `start_time` (duplicate_clip_to_arrangement)."""
+        c = Clip.__new__(Clip)
+        c.__dict__.update(self.__dict__)
+        LiveObj.__init__(c)
+        object.__setattr__(c, "_stale", None)
+        c.canonical_parent = parent
+        c.is_arrangement_clip = True
+        c.start_time = float(start_time)
+        c._arrangement_end = None
+        c.is_playing = c.is_triggered = False
+        c._notes = [_copy_note(n) for n in self._notes]
+        if self._warp_markers is not None:
+            c._warp_markers = list(self._warp_markers)
+        return c
 
     @property
     def warp_markers(self):
@@ -231,6 +313,7 @@ class Clip(LiveObj):
         return Vector(types.SimpleNamespace(beat_time=float(b), sample_time=float(t)) for b, t in pts)
 
     _warp_markers = None  # real markers, [(beat, seconds)]; None = Live's initial single marker at the start
+    marker_at_end = "taken"  # a marker exactly at the file's end: "taken", or "refused" (Live's rule is unknown)
     add_marker_takes = "dict"  # what add_warp_marker accepts: "dict", "object" or "nothing" (a Live that refuses)
 
     def _real_markers(self):
@@ -250,6 +333,10 @@ class Clip(LiveObj):
         pts = [m for m in self._real_markers() if abs(m[0] - b) > 1e-9]
         if t is None:
             t = self.beat_to_sample_time(b) / self.sample_rate
+        if self.sample_length:  # like Live (P04): a marker past the file's last sample isn't added
+            end = self.sample_length / float(self.sample_rate)
+            if t > end + 1e-9 or (Clip.marker_at_end == "refused" and t >= end - 1e-9):
+                raise RuntimeError("Invalid warp marker position")
         pts.append((float(b), float(t)))
         self._warp_markers = sorted(pts)
 
@@ -343,6 +430,7 @@ class ClipSlot(LiveObj):
         if self.canonical_parent.has_midi_input:
             raise RuntimeError("audio clips need an audio track")
         self.clip = Clip(self, False, file_path=path, seconds=_fake_seconds(path), tempo=self.canonical_parent.song.tempo)
+        self.clip.looping = True  # like Live: an imported (auto-warped) clip loops
 
     def delete_clip(self):
         self.clip = None
@@ -479,13 +567,40 @@ class Track(LiveObj):
         return True
 
     def create_audio_clip(self, path, position):
+        """Like Live (P04): the new clip comes in warped and looped at the length Live's auto-warp gives it (here
+        the file at the set tempo, rounded up to whole bars), and that footprint overwrites what it lands on, at
+        once. Its arrangement length stays put when its markers change later; unwarping it frees it."""
         if self.kind != "audio":
             raise RuntimeError("audio clips need an audio track")
         c = Clip(self, False, start_time=position, arrangement=True, file_path=path, seconds=_fake_seconds(path),
                  tempo=self.song.tempo)
+        c.looping = True
+        c._arrangement_end = position + c._end
+        self._overwrite(position, c._arrangement_end)
         self.arrangement_clips.append(c)
         self.arrangement_clips.sort(key=lambda x: x.start_time)
         return c
+
+    def _overwrite(self, a, b):
+        """Like Live, what lies under beats [a, b) goes: a clip wholly inside is deleted, one over an edge keeps the
+        part outside, and one spanning the range is split in two."""
+        for old in list(self.arrangement_clips):
+            s, e = old.start_time, old.end_time
+            if s >= b - 1e-9 or e <= a + 1e-9:
+                continue
+            if s >= a - 1e-9 and e <= b + 1e-9:
+                self.arrangement_clips.remove(old)
+            elif s < a and e > b:
+                right = old._clone(self, s)
+                right._arrangement_end = old._arrangement_end
+                right._trim_start(b)
+                old._trim_end(a)
+                self.arrangement_clips.append(right)
+            elif s < a:
+                old._trim_end(a)
+            else:
+                old._trim_start(b)
+        self.arrangement_clips.sort(key=lambda x: x.start_time)
 
     def create_midi_clip(self, start, length):
         if self.kind != "midi":
@@ -499,14 +614,10 @@ class Track(LiveObj):
         self.arrangement_clips.remove(clip)
 
     def duplicate_clip_to_arrangement(self, clip, t):
-        """Like Live, the copy overwrites what it lands on (Live trims partly covered clips; the fake drops them)."""
-        c = Clip(self, clip.is_midi_clip, clip.length, start_time=t, arrangement=True)
-        c.name = clip.name
-        c._notes = [_copy_note(n) for n in clip._notes]
-        end = t + clip.length
-        for old in list(self.arrangement_clips):
-            if old.start_time < end - 1e-9 and old.end_time > t + 1e-9:
-                self.arrangement_clips.remove(old)
+        """Like Live (P06b), an exact copy (markers, warp, loop, gain, mute) one clip-length long, which overwrites
+        what it lands on."""
+        c = clip._clone(self, t)
+        self._overwrite(t, t + clip.length)
         self.arrangement_clips.append(c)
         self.arrangement_clips.sort(key=lambda x: x.start_time)
         return c
@@ -578,8 +689,33 @@ class SongView(LiveObj):
         self._selected = t
 
 
+def _copy_param(p):
+    q = DeviceParameter(p.name, p.value, p.min, p.max, p.is_quantized, list(p.value_items), p._display)
+    q.original_name, q.default_value, q.is_enabled = p.original_name, p.default_value, p.is_enabled
+    return q
+
+
+def _copy_device(d, hides):
+    """A device as Live's duplicate_track copies it: same class, chains and parameter values, less any parameters
+    `hides` names for it (Song.duplicate_hides: P05a's copy listed ten fewer)."""
+    c = Device.__new__(Device)
+    LiveObj.__init__(c)
+    c.name, c.class_name, c.class_display_name, c.type = d.name, d.class_name, d.class_display_name, d.type
+    gone = set(hides.get(d.name, ()))
+    c.parameters = Vector(_copy_param(p) for p in d.parameters if p.name not in gone)
+    c.chains = Vector()
+    for ch in d.chains:
+        nc = Chain(ch.name, [_copy_device(x, hides) for x in ch.devices])
+        nc.mute, nc.solo = ch.mute, ch.solo
+        c.chains.append(nc)
+    c.drum_pads = Vector(d.drum_pads)
+    c.can_have_chains, c.can_have_drum_pads, c.is_active = d.can_have_chains, d.can_have_drum_pads, d.is_active
+    return c
+
+
 class Song(LiveObj):
     __module__ = "Live.Song"
+    duplicate_hides: dict = {}  # device name → parameter names Live doesn't list on a duplicated track's copy
 
     def __init__(self, n_scenes=8):
         LiveObj.__init__(self)
@@ -604,6 +740,7 @@ class Song(LiveObj):
         self.session_record = False
         self.arrangement_overdub = False
         self.punch_in = self.punch_out = False
+        self.exclusive_arm = True  # Live's Exclusive Arm preference (on by default); the API can't change it
         self.song_length = 0.0
         self.is_counting_in = False
         self.can_undo = self.can_redo = False
@@ -677,7 +814,15 @@ class Song(LiveObj):
         at = index + 1 + len(members)
         c = Track(self, t.kind, t.name)
         c.group_track = t.group_track
-        c.devices = Vector(Device(d.name) for d in t.devices)
+        c.devices = Vector(_copy_device(d, self.duplicate_hides) for d in t.devices)
+        c.mute = t.mute
+        for k, slot in enumerate(t.clip_slots):  # Live copies the clips too (P05a: all 50)
+            if slot.has_clip and k < len(c.clip_slots):
+                sc = slot.clip._clone(c.clip_slots[k], 0.0)
+                sc.is_arrangement_clip = False
+                c.clip_slots[k].clip = sc
+        for clip in t.arrangement_clips:
+            c.arrangement_clips.append(clip._clone(c, clip.start_time))
         self.tracks.insert(at, c)
         for j, m in enumerate(members):
             mc = Track(self, m.kind, m.name)
@@ -721,7 +866,10 @@ class Song(LiveObj):
         else:
             self._time = float(v)
 
+    _ticks = 0
+
     def _tick(self):
+        self._ticks += 1
         if self._jump is not None:
             self._time, self._jump = self._jump, None
         later, self._later = self._later, []
@@ -858,6 +1006,7 @@ class Browser(LiveObj):
                 BrowserItem("Broken.vstpreset", kind="nothing"),
             ])])]),
             BrowserItem("Samples", [BrowserItem("kick.wav", kind="sample")]),
+            BrowserItem("Stuck", [BrowserItem("Stuck Synth.adg", kind="arms_only")]),
         ])
         self.sounds = BrowserItem("Sounds", [])
         self.drums = BrowserItem("Drums", [])
@@ -867,19 +1016,47 @@ class Browser(LiveObj):
         self.user_folders = Vector()
         self.previewing = None
 
+    INSTRUMENTS = ("Operator", "Drift", "Vital", "Serum 2", "Simpler")
+    arm_on_load = True  # like Live 12 (P01a, P10, P25): see _instrument
+
     def load_item(self, item):
         song = self._app.song
+        t = song.view.selected_track
         if item.kind == "sample":
-            if self._app.view.focused_document_view != "Session":
-                return  # needs a clicked insert point in the arrangement: nothing happens
-            slot = song.view.highlighted_clip_slot
-            slot.clip = Clip(slot, False, file_path="/fake/" + item.name, seconds=1.0)
-            return
+            if self._app.view.focused_document_view == "Session":
+                slot = song.view.highlighted_clip_slot
+                slot.clip = Clip(slot, False, file_path="/fake/" + item.name, seconds=1.0)
+            elif t is not None and t.kind == "midi":
+                self._instrument(t, "Simpler")  # like Live (P01a): a sample dropped on a MIDI track becomes a Simpler
+            return  # on an audio track it needs a clicked insert point in the arrangement: nothing happens
         if item.kind == "nothing":
             return
-        t = song.view.selected_track
+        if item.kind == "arms_only":  # a Live that arms the track for an instrument that then never appears
+            self._arm(t)
+            return
         name = {"preset": "Vital"}.get(item.kind, item.name)
+        if t.kind == "midi" and name in self.INSTRUMENTS:
+            self._instrument(t, name)
+        else:
+            t.devices.append(Device(name))
+
+    def _instrument(self, t, name):
+        """Like Live 12 in the December 20 runs: an instrument loaded onto an empty MIDI track arms it, and with
+        Exclusive Arm on that disarms every other track (P01a, P10, P25; not P16 or P20, whose tracks had a clip)."""
+        empty = not len(t.devices) and not len(t.arrangement_clips) and not any(x.has_clip for x in t.clip_slots)
         t.devices.append(Device(name))
+        if empty:
+            self._arm(t)
+
+    def _arm(self, t):
+        song = self._app.song
+        if not Browser.arm_on_load or not t.can_be_armed:
+            return
+        if song.exclusive_arm:
+            for o in song.tracks:
+                if o is not t and o.can_be_armed:
+                    o.arm = False
+        t.arm = True
 
     def preview_item(self, item):
         self.previewing = item
@@ -941,6 +1118,15 @@ class WarpMarker(object):
         self.beat_time = beat_time
 
 
+def _arm_exclusively(song, t):
+    """Live arms the track a conversion makes; with Exclusive Arm on, that disarms the others (P02b)."""
+    if song.exclusive_arm:
+        for o in song.tracks:
+            if o is not t and o.can_be_armed:
+                o.arm = False
+    t.arm = True
+
+
 class Conversions(object):
     """Live 12's Conversions. Like Live, the audio-to-MIDI conversions run in the background: the new MIDI track
     (armed, with an Instrument Rack and a clip of the whole source clip) appears `delay_ticks` ticks later."""
@@ -973,7 +1159,7 @@ class Conversions(object):
             at = song.tracks.index(src) + 1 if src in song.tracks else len(song.tracks)
             t = song.create_midi_track(at)
             t.name = "%d-%s to MIDI" % (at + 1, label)
-            t.arm = True
+            _arm_exclusively(song, t)
             t.devices.append(Device("%s to MIDI" % label))
             c = t.create_midi_clip(clip.start_time, clip.length)
             c.add_new_notes([MidiNoteSpecification(pitch=60, start_time=0.0, duration=0.5, velocity=100)])
@@ -985,7 +1171,7 @@ class Conversions(object):
         def add():
             t = song.create_midi_track(-1)
             t.name = "Simpler"
-            t.arm = True
+            _arm_exclusively(song, t)
             t.devices.append(Device("Simpler"))
             t.create_midi_clip(clip.start_time, clip.length)
         self._later(add)

@@ -7,7 +7,7 @@ from pydantic import Field
 
 from audial_live.client import LiveError
 from audial_live.tools._common import DESTRUCTIVE, READ, WRITE, TrackRef, drop_none, guarded, obj
-from audial_live.tools.content import content_steps
+from audial_live.tools.content import audio_files, content_steps, gapless_note
 
 MIX_KEYS = ("name", "color", "mute", "solo", "arm", "fold", "monitoring", "volume", "pan", "sends", "active",
             "crossfade", "input", "input_channel", "output", "output_channel", "back_to_arranger", "collapsed",
@@ -51,8 +51,9 @@ def register(mcp, live):
         for i, spec in enumerate(tracks):
             steps += track_steps(L, spec, f"t{i}")
         res = L.batch(steps, timeout_s=300)["steps"]
-        return {"created": [res[f"t{i}"] for i in range(len(tracks))],
-                "loaded": [v for k, v in res.items() if k.startswith("d") and v]}
+        return drop_none({"created": [res[f"t{i}"] for i in range(len(tracks))],
+                          "loaded": [v for k, v in res.items() if k.startswith("d") and v],
+                          "note": gapless_note(audio_files(tracks))})
 
     @mcp.tool(title="Make a group", annotations=WRITE)
     @guarded
@@ -109,9 +110,17 @@ def register(mcp, live):
 
     @mcp.tool(title="Duplicate a track", annotations=WRITE)
     @guarded
-    def duplicate_track(track: TrackRef, name: str | None = None) -> dict:
-        """Duplicate a track (a group comes with its tracks). Returns the copy's index."""
-        return live().call("track.duplicate", **drop_none({"track": track, "name": name}))
+    def duplicate_track(
+        track: TrackRef,
+        name: str | None = None,
+        clips: Annotated[bool, Field(description="false: the copy without the original's clips (to play new notes "
+                                                 "with this track's sound)")] = True,
+    ) -> dict:
+        """Duplicate a track (a group comes with its tracks). Returns the copy's index, its clip count and how its
+        devices compare with the original's: `devices.match`, and each difference (a device missing, parameters Live
+        lists on only one of them, values that differ). A copy that doesn't match isn't an exact copy."""
+        return live().call("track.duplicate", **drop_none({"track": track, "name": name,
+                                                          "clips": None if clips else False}))
 
     @mcp.tool(title="Read a track", annotations=READ)
     @guarded

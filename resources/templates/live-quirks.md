@@ -2,13 +2,20 @@
 
 Found and verified in Live 12. The short rules are in your instructions; this is the detail behind them.
 
-## MP3s play about 51 ms later in Live than ffmpeg decodes them
+## MP3s play later in Live than ffmpeg decodes them, by an amount the file decides
 
 What happens
 - When Live plays an MP3, it keeps the encoder/decoder padding at the start of the file. ffmpeg (and most libraries
   that honour the LAME/Xing "Info" gapless header) trims it.
-- For the LAME-style MP3s tested (44.1 kHz, with an Xing/Info frame), Live's audio starts 2,257 samples later:
-  1,105 samples of encoder/decoder delay plus one silent 1,152-sample Info frame. That's 51.18 ms at 44.1 kHz.
+- For the LAME-style songs and stems tested (44.1 kHz, with an Xing/Info frame, 108 s to 7 minutes long), Live's audio
+  starts 2,257 samples later: 1,105 samples of encoder/decoder delay plus one silent 1,152-sample Info frame. That's
+  51.18 ms at 44.1 kHz.
+- 0.1 s sample-pack hits with the same header (the same encoder, delay and Info frame) start 2,833 samples later
+  (64.24 ms). The header doesn't tell the two apart, and lengths in between weren't measured: don't apply either
+  number to an MP3 outside the range it was measured on.
+- So `import_audio` and `create_tracks` put an MP3 outside the measured range into Live as a gapless WAV beside it
+  (the same audio, without the encoder's padding; silence that is part of the sound stays). It plays exactly where it
+  was placed: don't shift its start marker to make up for padding.
 - M4A/AAC files have no such offset: Live trims the AAC start padding the same way ffmpeg does. WAV and AIFF have
   none either.
 - Live also keeps the end padding, so Live's `sample_length` for an MP3 is about 3,400–5,500 samples longer than
@@ -23,13 +30,16 @@ Why it matters
 
 What to do
 - Convert between analysis time and Live time per source file:
-  `live_time = ffmpeg_time + pad(file)`, where pad = 2257 / sample_rate for an MP3 (verify per encoder and rate, as
-  below) and 0 for M4A/AAC/WAV/AIFF.
+  `live_time = ffmpeg_time + pad(file)`, where pad = 2257 / sample_rate for a long MP3 like those measured (verify any
+  other encoder, rate or length, as below) and 0 for M4A/AAC/WAV/AIFF and for the gapless WAVs the tools place.
 - Apply it to every MIDI-to-audio alignment and every comparison between audio files of different formats. Don't
   wait for the user to notice.
 - Expect files of different formats inside one song to be offset in Live by the difference between their pads.
 
-How it was verified (repeat this for any new codec, encoder or sample rate)
+How it was verified (repeat this for any new codec, encoder, sample rate or length)
+- Live keeps its own decode of every MP3 it has opened, as a WAV in its decoding cache (on a Mac,
+  `~/Library/Caches/Ableton/Cache/Decoding/<file name>.wav`). Cross-correlating it with ffmpeg's decode of the source
+  gives Live's offset for that file. Names repeat across folders, so check the match is exact.
 - Live's `Clip.crop()` on an un-warped audio clip writes a WAV of Live's own decode (in `Samples/Processed/Crop/`).
   Cross-correlating that WAV with ffmpeg's decode of the source gives the exact offset (correlation 1.0000, and the
   same offset at the start and the end of the file).

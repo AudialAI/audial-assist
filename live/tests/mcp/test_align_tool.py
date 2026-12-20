@@ -287,7 +287,8 @@ def test_edge_notes_held_and_flagged(tool, stack, kit):
     assert not any(w in f["message"] for f in dry["flags"] for w in ("were held", "was held", "were left", "was changed"))
     out = tool(midi_clip={"track": mi, "arrangement": 0}, audio_track=ai)
     p = out["parts"][0]
-    assert p["method"] == "onset" and (p["moved"], p["max_ms"]) == (dry["moved"], dry["max_ms"])
+    assert p["method"] == "onset" and (p["moved"], p["max_ms"]) == (dry["would_move"], dry["max_ms"])
+    assert dry["moved"] == 0 and dry["lengths_changed"] == 0  # a dry run proposes; it moves nothing
     moves = [abs(n.start_time - before[n.note_id]) * SPB * 1000 for n in mc._notes]  # where the notes ended up
     moved = [m for m in moves if m >= 0.1]
     assert p["moved"] == len(moved) and p["max_ms"] == pytest.approx(max(moved), abs=0.051)
@@ -353,7 +354,8 @@ def test_dry_run_changes_nothing(tool, stack, kit, tmp_path):
     before = _state(mc)
     out = tool(midi_clip={"track": mi, "arrangement": 0}, audio_track=ai, dry_run=True)
     assert out["changed"] is False and out["backup"] is None
-    assert out["parts"][0]["method"] == "onset" and out["parts"][0]["moved"] > 0  # what it would do
+    assert out["parts"][0]["method"] == "onset" and out["parts"][0]["would_move"] > 0  # what it would do
+    assert out["parts"][0]["moved"] == 0 and out["parts"][0]["kept"] == len(before)  # and what it did
     assert _state(mc) == before
     assert not list(tmp_path.rglob("*.mid"))
 
@@ -445,7 +447,7 @@ def test_warped_mp3_lands_on_the_attacks(tool, stack, kit, tmp_path):
     wav, ev = kit
     x, _sr = sf.read(wav)
     mp3 = tmp_path / "drums.mp3"
-    sf.write(mp3, x, 44100, format="MP3", subtype="MPEG_LAYER_III")  # 44.1 kHz MPEG-1 + LAME header: the verified kind
+    sf.write(mp3, x, 44100, format="MP3", subtype="MPEG_LAYER_III")  # 44.1 kHz MPEG-1 + LAME header, 22 s
     pad = 2257 / 44100
     beats, secs = [0.0, 8.0, 24.0, 48.0], [0.0, 4.4, 12.4, 22.0]  # clip beat ↔ Live seconds of the file
     s = stack.song
@@ -472,7 +474,9 @@ def test_warped_mp3_lands_on_the_attacks(tool, stack, kit, tmp_path):
     out = tool(midi_clip={"track": list(s.tracks).index(m), "arrangement": 0}, audio_track="Drum Stem")
     p = out["parts"][0]
     assert p["method"] == "onset" and p["audio"] == "Drum Stem: drums.mp3"
-    assert not any(f["code"] == "mp3_unverified" for f in p["flags"])
+    # the header Live's 2,257 was measured on, but 22 s is outside the lengths it was measured on (0.1 s files with
+    # this header measured 2,833): the tool uses 2,257 and says it isn't verified
+    assert any(f["code"] == "mp3_unverified" for f in p["flags"])
     err = np.array([(4.0 + n.start_time - truth[n.note_id]) * spb(truth[n.note_id]) for n in mc._notes])
     assert np.median(np.abs(before)) > 0.010 and np.median(np.abs(err)) < 0.003
     assert abs(np.median(err)) < 0.002  # no pad (51 ms) or marker error left over
@@ -576,8 +580,10 @@ def test_far_off_midi_under_a_confident_fit_is_refused(tool, stack, tmp_path):
     assert p["refused"].startswith("Nothing was changed in this clip: it would move notes by up to 4")
     assert "more than half a beat" in p["refused"] and p["refused"].endswith("move or extend the clip first, then align again.")
     assert {"code": "refused", "message": p["refused"]} in p["flags"]
-    assert p["max_ms"] > 1900 and p["moved"] > 0.9 * len(before)  # what it would have done, as a dry run reports it
-    assert (p["moved"], p["max_ms"], p["median_ms"]) == (dry["moved"], dry["max_ms"], dry["median_ms"])
+    # P10: what it would have done, as a dry run reports it, and that it did none of it
+    assert p["max_ms"] > 1900 and p["would_move"] > 0.9 * len(before)
+    assert (p["would_move"], p["max_ms"], p["median_ms"]) == (dry["would_move"], dry["max_ms"], dry["median_ms"])
+    assert p["moved"] == 0 and p["lengths_changed"] == 0 and p["kept"] == len(before)
     assert dry["refused"].startswith("Nothing would be changed in this clip: it would move notes by up to 4")
     assert all("would" in f["message"] for f in p["flags"] if f["code"] == "held_at_edge")
 

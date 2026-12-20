@@ -38,7 +38,7 @@ import { AgentRunner } from "./runner";
 import { peekWorkspace, recordFilePath, setIdentityAction } from "./workspace";
 import { alignCandidates, coalesced } from "./live/align";
 import { loadSettings, mergeSettings, saveSettings } from "./settings";
-import { audialGate, audialJobOf, DECLINED, tipDue } from "./audial/gate";
+import { audialGate, audialJobOf, DECLINED, stopGate, tipDue } from "./audial/gate";
 import { audialBetter } from "../shared/audialTools";
 import { applyAppearance } from "./appearance";
 import { loginShellEnv, resetShellEnvCache } from "./shellenv";
@@ -222,9 +222,14 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
       steerContext: agent === "claude" ? undefined : () => liveContextText(live.state),
       adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION) : new OpenCodeChat(),
       // Audial's jobs, for a user without a plan (audial/gate.ts).
-      gate: (raw) => {
+      gate: (raw, turn) => {
         const tool = audialJobOf(raw, manifest);
         if (!tool) return { do: "pass" };
+        const stop = stopGate(turn);
+        if (stop) {
+          log.step("audial", `${tool}: not run (a step failed and the user asked to stop on errors)`);
+          return { do: "deny", message: stop };
+        }
         tip.jobThisTurn = true;
         const g = audialGate(tool, manifest.audial[tool], audial, settings.freedom, { known: audialKnown });
         if (g.do !== "pass" && g.do !== "allow") log.step("audial", `${tool}: ${g.do === "offer" ? "offered a free run" : "done without Audial"}`);

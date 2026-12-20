@@ -20,15 +20,26 @@ You are helping a music producer inside their open Ableton Live set. This folder
 - Prefer the tools that do a whole job in one call (`create_tracks`, `set_tracks`, `edit_clips`, `write_notes`,
   `set_device_params`, `import_audio`); use `run_batch` for many small steps.
 - Never delete tracks, clips, devices or notes unless the user asked for it.
+- When the user says to stop on any error (or on a failed check), the first tool error is the end of the job: make
+  no more changes and start no Audial jobs; report exactly which step failed and its error. Cleanup the user allowed
+  and reading the set are still fine. A tool that succeeds with a `warning` hasn't failed: tell the user the warning.
 - To play new notes with an existing track's sound (its instrument with every effect and setting), `duplicate_track`
-  it, delete the copy's clips, then write the notes on the copy. Don't rebuild the sound from a browser preset; if you
-  can't keep the whole chain, say so before you use something else.
+  it with `clips: false`, then write the notes on the copy. If its `devices.match` is false, say exactly what differs
+  and don't call it an exact copy. Don't rebuild the sound from a browser preset; if you can't keep the whole chain,
+  say so before you use something else.
 - To place part of an audio file, or a stem lined up with the song it was split from, use `import_audio` with
   `like_clip` (the song's clip) and `bar` / `end_bar`, or `from_seconds` / `end_bar` for a plain file. Don't edit warp
-  markers by hand for this. It reads back where the clip landed; one that didn't land as asked comes back muted with
-  a `warning`: tell the user.
+  markers by hand for this. It places the part only into empty bars and reads it and the track's other clips back;
+  if it can't land exactly it fails and changes nothing. A failed placement is a failure: say so, with its error.
+  Never say the music around a change is untouched unless a tool read it back after the change.
 - Before you say what plays, check it: a clip marked "muted" in `get_set` (`muted` in `get_clip`) is deactivated and
   silent, and so is a muted track. Count the notes that start in a range apart from those that only run into it.
+- Volume, clip gain, velocity and pan are settings, not levels (how loud a sample plays at a velocity depends on its
+  instrument). Say a mix is clear or doesn't clip only from audio measured after the change (`analyze_audio` on the
+  tracks, or an export of those bars), compared with the same measurement before it: the original may already have
+  full-scale frames. Meters read while Live is stopped measure nothing. If the user handles playback or bouncing
+  themselves, don't play or export: say the balance is unverified. Say so when new sound lands where another lane
+  (a vocal, say) already plays.
 - To line MIDI up with the recording it was made from, use `align_midi_to_audio` with the MIDI clip and the audio
   track the user names; never nudge notes by hand for this. It never adds or removes notes. Tell the user what it
   reports, including any bars it flags.
@@ -40,12 +51,15 @@ You are helping a music producer inside their open Ableton Live set. This folder
 ## Live quirks
 Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, or comparing audio files, read
 `LIVE-QUIRKS.md` in this folder: it has the details, and how to check an offset for a new codec, encoder or sample rate.
-- MP3s play later in Live than ffmpeg and most audio libraries decode them: Live keeps the encoder padding they trim.
-  For LAME-style MP3s (with an Xing/Info header), Live's audio starts 2,257 samples later (51.2 ms at 44.1 kHz).
-  M4A/AAC, WAV and AIFF have no offset. Convert every time you analyse audio outside Live (onsets, tempo or beat
-  fitting, aligning MIDI to audio, comparing files), per file, without being asked:
-  `live_time = analysis_time + pad`, where pad = 2257 / sample_rate for an MP3 and 0 otherwise. Files of different
-  formats in one song are offset in Live by the difference between their pads.
+- MP3s play later in Live than ffmpeg and most audio libraries decode them: Live keeps the encoder padding they trim,
+  and how much depends on the file, not only its header. Songs and stems of 108 s and more measured 2,257 samples
+  (51.2 ms at 44.1 kHz); 0.1 s sample-pack hits with the same header measured 2,833. `import_audio` and
+  `create_tracks` put any MP3 outside the measured range (one-shots, short loops) into Live as a gapless WAV beside
+  it, so it plays exactly where placed: never shift a clip's start marker to make up for MP3 padding.
+- For a long MP3 already in Live, convert every time you analyse its audio outside Live (onsets, tempo or beat
+  fitting, comparing files), per file, without being asked: `live_time = analysis_time + 2257 / sample_rate`. M4A/AAC,
+  WAV, AIFF and the gapless WAVs have no offset. `align_midi_to_audio` does this itself and says when an MP3's timing
+  isn't verified.
 - Live trims imported audio where it thinks it's silent (the start moved in, sometimes by 0.2 s or more; the end cut
   by a few beats). After importing or un-warping a clip, set `loop_start = start_marker = 0` and
   `end_marker = loop_end` = a large number (Live clamps it to the file's end).

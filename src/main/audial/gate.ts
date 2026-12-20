@@ -7,6 +7,7 @@
 import { audialBetter } from "../../shared/audialTools";
 import type { AudialStatus, Freedom, ToolKind, ToolManifest } from "../../shared/types";
 import { approvalFor, isAudialJob } from "../agents/permissions";
+import type { TurnSoFar } from "../chat/stops";
 
 export type Gate =
   | { do: "pass" } // the usual card
@@ -49,4 +50,17 @@ export const TIP_EVERY_MS = 7 * 24 * 60 * 60 * 1000;
 export function tipDue(tool: string, st: { shownThisRun: boolean; off: boolean; last: Record<string, number> }, now: number): boolean {
   if (st.off || st.shownThisRun) return false;
   return now - (st.last[tool] ?? 0) >= TIP_EVERY_MS;
+}
+
+/**
+ * A paid Audial job asked for after a tool failed in a turn where the user said to stop on any error: the answer the
+ * assistant gets instead of a run (null: the usual rules). Status checks and Live's own tools aren't held back, so the
+ * assistant can still clean up what it made and report.
+ */
+export function stopGate(turn: TurnSoFar | undefined): string | null {
+  if (!turn?.stopOnError || !turn.failed) return null;
+  const what = turn.failed.error ? `${turn.failed.tool}: ${turn.failed.error}` : turn.failed.tool;
+  return `Not run: an earlier step in this turn failed (${what}), and the user asked you to stop on any error. `
+    + "Don't start Audial jobs or make other changes now. Report exactly what failed; undo only what you made, if "
+    + "the user allowed that.";
 }

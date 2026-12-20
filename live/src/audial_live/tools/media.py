@@ -14,6 +14,7 @@ from audial_live import audio_io, placement
 from audial_live.client import LiveError
 from audial_live.midi_io import MidiTrack, read_midi, write_midi
 from audial_live.tools._common import WRITE, Bar, Beat, ClipRef, TrackRef, drop_none, guarded
+from audial_live.tools.content import for_live, gapless_note
 from audial_live.tools.tracks import track_steps
 
 EXPORT_PREFIX = "Audial export"
@@ -92,10 +93,12 @@ def register(mcp, live):
         from_seconds: Annotated[float | None, Field(ge=0, description="Start this far into the file")] = None,
     ) -> dict:
         """Put audio files onto tracks — new tracks (named after the files) or one existing track — in the
-        arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file.
+        arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file. An MP3
+        whose timing in Live isn't verified (one-shots, short loops) goes in as a gapless WAV beside it, on time.
 
-        With end_bar, like_clip or from_seconds: places just that part of one file (cut to a WAV beside it) and
-        reads back where it landed; a clip that didn't land as asked is muted, with a `warning`."""
+        With end_bar, like_clip or from_seconds: places just that part of one file (cut to a WAV beside it) into
+        empty bars, then reads it and the track's other clips back. If it can't land exactly, it fails and
+        changes nothing."""
         L = live()
         paths = _check_files(files)
         if like_clip is not None or end_bar is not None or end_beat is not None or from_seconds is not None:
@@ -106,10 +109,12 @@ def register(mcp, live):
         start = L.to_beats(bar, beat, 0.0)
         tempo = L.song()["tempo"]
         bpb = L.beats_per_bar()
+        note = gapless_note(paths)
         if track is not None:
             steps, pos = [], start
             for i, p in enumerate(paths):
-                args = {"track": track, "file": str(p), "warp": warp}
+                file, keep_name = for_live(p)
+                args = {"track": track, "file": file, "warp": warp, **({"name": keep_name} if keep_name else {})}
                 if slot is not None:
                     args["slot"] = slot + i
                 else:
@@ -118,7 +123,7 @@ def register(mcp, live):
                 secs = audio_io.info(p)["seconds"] or 0.0
                 pos += math.ceil(secs * tempo / 60.0 / bpb) * bpb + gap_bars * bpb
             res = L.batch(steps, timeout_s=120)["steps"]
-            return {"clips": [_brief(L, res[f"a{i}"]) for i in range(len(paths))]}
+            return drop_none({"clips": [_brief(L, res[f"a{i}"]) for i in range(len(paths))], "note": note})
         specs = []
         for p in paths:
             a = {"file": str(p), "warp": warp}
@@ -130,13 +135,13 @@ def register(mcp, live):
         if group:
             from audial_live.tools.groups import make_group_impl
             out = make_group_impl(L, group, specs, None, None)
-            return {"group": out["group"], "tracks": out["tracks"]}
+            return drop_none({"group": out["group"], "tracks": out["tracks"], "note": note})
         steps = []
         for i, s in enumerate(specs):
             steps += track_steps(L, s, f"t{i}")
         res = L.batch(steps, timeout_s=120)["steps"]
-        return {"tracks": [res[f"t{i}"] for i in range(len(specs))],
-                "clips": [_brief(L, res[f"a:t{i}:0"]) for i in range(len(specs))]}
+        return drop_none({"tracks": [res[f"t{i}"] for i in range(len(specs))],
+                          "clips": [_brief(L, res[f"a:t{i}:0"]) for i in range(len(specs))], "note": note})
 
     @mcp.tool(title="Import a MIDI file", annotations=WRITE)
     @guarded
@@ -370,9 +375,28 @@ async def _render(ctx, L, file, tracks, start_bar, end_bar, start_beat, end_beat
 
 
 def _span_file(path: Path, L, span) -> Path:
-    """Where a placed part of `path` is written: beside it, named after the bars it covers."""
+    """Where a placed part of `path` is written: beside it, named after the bars it covers (never over a file that is
+    already there: a clip may be playing it)."""
     a, b = L.to_bar(span.start), L.to_bar(span.end)
-    return path.with_name(f"{path.stem} bar {a:g} to {b:g}.wav")
+    p = path.with_name(f"{path.stem} bar {a:g} to {b:g}.wav")
+    k = 2
+    while p.exists():
+        p = path.with_name(f"{path.stem} bar {a:g} to {b:g} ({k}).wav")
+        k += 1
+    return p
+
+
+SPAN_TAIL_S = 0.5  # audio kept past a warped part's end, so its last warp marker lies inside the file (P04)
+SETTLE_S = 3.0  # how long Live gets to report a clip's final length (P06a: it can report the old one at first)
+SETTLE_POLL_S = 0.05
+FIT_TOL = 1e-3  # beats: how close a placed clip's start, end and length must be to the ones asked for
+ROOM_TOL = 1e-6  # beats: the overlap that counts as touching, not overlapping (Live overwrites any real overlap)
+KEPT_FILE = "Its audio file stays at"
+SCRATCH_TRACK = "Audial scratch (safe to delete)"
+# what a placement must leave alone about every other clip on the track, and must copy exactly from its prepared clip
+_KEPT = ("name", "start_time", "end_time", "muted", "looping", "loop_start", "loop_end", "start_marker", "end_marker",
+         "warping", "warp_mode", "file_path", "gain", "pitch_coarse", "pitch_fine", "color")
+_COPIED = ("looping", "loop_start", "loop_end", "start_marker", "end_marker", "warping", "file_path", "muted")
 
 
 def _place_span(L, path: Path, track, bar, beat, end_bar, end_beat, like_clip, from_seconds, warp) -> dict:
@@ -403,39 +427,233 @@ def _place_span(L, path: Path, track, bar, beat, end_bar, end_beat, like_clip, f
         except ValueError as e:
             raise LiveError("BAD_ARGS", f"Can't place {path.name}: {e}.") from e
         warped = bool(warp)
-    dest = _span_file(path, L, span)
+    dest = None if track is None else _audio_track(L, track)
+    if dest is not None:
+        _check_room(L, dest, span)  # before anything is made: Live overwrites what a new clip lands on
+    file = _span_file(path, L, span)
+    tail = SPAN_TAIL_S if warped and span.markers else 0.0
     try:
-        audio_io.cut(path, dest, span.secs[0], span.seconds)
+        audio_io.cut(path, file, span.secs[0], span.seconds + tail, at_most=True)  # never past the next clip
     except Exception as e:  # noqa: BLE001
-        raise LiveError("LIVE_ERROR", f"Can't write {dest}: {e}") from e
-    if track is not None:
-        info = L.call("audio.import", track=track, file=str(dest), position=span.start, warp=warped, name=path.stem)
-        new_track = None
-    else:
-        spec = {"kind": "audio", "name": path.stem,
-                "audio": {"file": str(dest), "beat": span.start, "warp": warped, "name": path.stem}}
-        res = L.batch(track_steps(L, spec, "t0"), timeout_s=120)["steps"]
-        info, new_track = res["a:t0:0"], res["t0"]
-    clip = {"$obj": info["ref"]}
-    matched = True
-    if warped and span.markers:
-        matched = bool(L.call("clip.warp_to", clip=clip, markers=span.markers, end=span.end - span.start)["matched"])
-    got = L.call("clip.info", clip=clip)
-    at, ends = float(got["start_time"]), float(got["end_time"])
-    out: dict[str, Any] = {"clip": _brief(L, got), "file": str(dest),
-                           "seconds_in_file": [round(span.secs[0], 4), round(span.secs[1], 4)]}
-    if new_track is not None:
-        out["track"] = new_track
-    if not matched or abs(at - span.start) > 0.01 or abs(ends - span.end) > 0.01:
-        L.call("clip.set", clip=clip, props={"muted": True})
-        why = "Live didn't take its warp markers" if not matched else (
-            f"it runs from bar {L.to_bar(at):g} to {L.to_bar(ends):g}")
-        notes.append(f"The clip should run from bar {L.to_bar(span.start):g} to {L.to_bar(span.end):g}, but {why}. "
-                     "It is muted so it can't play in the wrong place: say so, and fix or delete it.")
-        out["clip"]["muted"] = True
+        raise LiveError("LIVE_ERROR", f"Can't write {file}: {e}") from e
+    try:
+        out = _land(L, file, dest, span, warped, path.stem)
+    except BaseException as e:
+        # a clip left behind, or one Undo would bring back, still needs its audio
+        if isinstance(e, LiveError) and ("Couldn't take away" in e.message or "Live changed" in e.message):
+            e.message += f" {KEPT_FILE} {file}."
+        else:
+            file.unlink(missing_ok=True)
+        raise
+    out["file"] = str(file)
+    out["seconds_in_file"] = [round(span.secs[0], 4), round(span.secs[1], 4)]
     if notes:
         out["warning"] = " ".join(notes)
     return out
+
+
+def _audio_track(L, track) -> dict:
+    info = L.call("track.info", track=track, include=["clips"])
+    if info.get("kind") != "audio":
+        raise LiveError("BAD_ARGS", f"'{info.get('name')}' is not an audio track. Nothing was placed.")
+    return info
+
+
+def _in_range(rows: list[dict], span) -> list[dict]:
+    return [r for r in rows if r["start"] < span.end - ROOM_TOL and r["end"] > span.start + ROOM_TOL]
+
+
+def _check_room(L, dest: dict, span) -> None:
+    hit = _in_range(dest.get("arrangement_clips") or [], span)
+    if hit:
+        names = ", ".join(f"'{r['name']}' (bar {L.to_bar(r['start']):g} to {L.to_bar(r['end']):g})" for r in hit)
+        raise LiveError("BAD_ARGS", f"Bars {L.to_bar(span.start):g} to {L.to_bar(span.end):g} on '{dest['name']}' "
+                                    f"already have {names}, which Live would overwrite. Delete what should go first, "
+                                    "or leave out track to put it on a new track. Nothing was placed.")
+
+
+class _Cleanup:
+    """Things a placement made, taken away again (newest first)."""
+
+    def __init__(self, L):
+        self.L, self.steps = L, []
+
+    def add(self, what: str, op: str, **args) -> None:
+        self.steps.append((what, op, args))
+
+    def run(self) -> list[str]:
+        left = []
+        for what, op, args in reversed(self.steps):
+            try:
+                self.L.call(op, **args)
+            except Exception as e:  # noqa: BLE001
+                left.append(f"{what} ({e})")
+        self.steps = []
+        return left
+
+
+def _land(L, file: Path, dest: dict | None, span, warped: bool, name: str) -> dict:
+    """Fit the clip in an empty Session slot, copy it into the arrangement and check it, so the arrangement is only
+    ever written by a copy of the exact length (Live's own insert overwrites its auto-warp footprint at once, and a
+    looped arrangement clip keeps that length: P04).
+
+    On any failure everything made is taken away again and the error says so; a failure that changed other music is
+    reported as such."""
+    temp, made = _Cleanup(L), _Cleanup(L)
+    out: dict[str, Any] = {}
+    try:
+        if dest is None:
+            created = L.call("track.create", kind="audio", name=name)
+            made.add(f"the new track '{name}'", "track.delete", track={"$obj": created["ref"]})
+            dest = _audio_track(L, {"$obj": created["ref"]})
+            out["track"] = created
+        dest_ref = {"$obj": dest["ref"]}
+        host, slot = dest_ref, _free_slot(dest)
+        if slot is None:  # no empty slot on it: fit it on a scratch track
+            scratch = L.call("track.create", kind="audio", name=SCRATCH_TRACK)
+            host, slot = {"$obj": scratch["ref"]}, 0
+            temp.add(f"the track '{SCRATCH_TRACK}'", "track.delete", track=host)
+        prep = _prepare(L, file, host, slot, span, warped, name, temp)
+        out.update(_copy_in(L, prep, dest, span, made))
+    except BaseException as e:
+        left = temp.run() + made.run()
+        if isinstance(e, LiveError) and not left:
+            if "Nothing was placed" not in e.message and "Live changed" not in e.message:
+                e.message += " Nothing was placed and nothing else changed."
+        elif isinstance(e, LiveError):
+            e.message += " Couldn't take away " + "; ".join(left) + ": delete them by hand."
+        raise
+    left = temp.run()
+    if left:
+        out["warning"] = "Placed, but couldn't take away " + "; ".join(left) + ": delete them by hand."
+    return out
+
+
+def _free_slot(info: dict) -> int | None:
+    taken = {s["slot"] for s in info.get("session_clips") or []}
+    return next((i for i in range(int(info.get("slot_count") or 0)) if i not in taken), None)
+
+
+def _prepare(L, file: Path, host: dict, slot: int, span, warped: bool, name: str, temp: _Cleanup) -> dict:
+    """The clip in Session slot `slot` of `host`, fitted to the span and read back once Live has settled."""
+    info = L.call("audio.import", track=host, file=str(file), slot=slot, warp=warped, name=name)
+    clip = {"$obj": info["ref"]}
+    temp.add("the prepared clip in the Session view", "clip.delete", clip=clip)
+    L.call("clip.set", clip=clip, props={"looping": False})  # one pass: a looped clip keeps its length
+    length = span.end - span.start
+    if warped and span.markers:
+        fit = L.call("clip.warp_to", clip=clip, markers=span.markers, end=length)
+        if not fit["matched"]:
+            secs = audio_io.info(file)["seconds"]
+            why = fit.get("why_missing") or []
+            miss = "; ".join(f"beat {b:g} at {t:.6f} s" + (f" ({why[i]})" if i < len(why) else "")
+                             for i, (b, t) in enumerate(fit.get("missing") or []))
+            many = len(fit.get("missing") or []) > 1
+            raise LiveError("LIVE_ERROR", f"Live didn't take the warp marker{'s' if many else ''} at {miss}; "
+                                          f"the prepared file is {secs:.6f} s long. So it can't play the right "
+                                          "moment at every beat.")
+    end_why = fit.get("end_why") if warped and span.markers else None
+    got = _settle(L, clip, length, hint=end_why and f"setting the end, {end_why}")
+    return dict(got, ref=info["ref"])
+
+
+def _settle(L, clip: dict, length: float, start: float | None = None, hint: str | None = None) -> dict:
+    """clip.info once Live reports `length` (and `start`) twice running; an error naming what Live reported if it
+    doesn't within SETTLE_S, and `hint` (what Live said when the end was set) when there is one. A late but right
+    length (P06a) passes: an end that read wrong when it was set only fails once it never settles."""
+    until = time.monotonic() + SETTLE_S
+    seen: list[float] = []
+    good = 0
+    while True:
+        got = L.call("clip.info", clip=clip, warp_markers=True)
+        n = float(got["length"]) if start is None else float(got["end_time"]) - float(got["start_time"])
+        ok = abs(n - length) <= FIT_TOL and (start is None or abs(float(got["start_time"]) - start) <= FIT_TOL)
+        good = good + 1 if ok else 0
+        if good >= 2:
+            return got
+        if not seen or abs(seen[-1] - n) > 1e-9:
+            seen.append(n)
+        if time.monotonic() > until:
+            break
+        time.sleep(SETTLE_POLL_S)
+    where = "" if start is None else f" from beat {float(got['start_time']):g}"
+    trail = " → ".join(f"{x:g}" for x in seen)
+    how = f"it went {trail}" if len(seen) > 1 else "it stayed there"
+    raise LiveError("LIVE_ERROR", f"Live still reports the clip as {n:g} beats long{where} after {SETTLE_S:g} s "
+                                  f"(it should be {length:g}): {how}" + (f"; {hint}" if hint else "") + ".")
+
+
+def _states(L, refs: list) -> dict:
+    """ref → what a placement must leave alone about each clip, warp markers included."""
+    if not refs:
+        return {}
+    steps = [{"id": f"c{i}", "op": "clip.info", "args": {"clip": {"$obj": r}, "warp_markers": True}}
+             for i, r in enumerate(refs)]
+    res = L.batch(steps, timeout_s=60)["steps"]
+    return {r: dict({k: res[f"c{i}"].get(k) for k in _KEPT},
+                    warp_markers=[(m["beat"], m["sample"]) for m in res[f"c{i}"].get("warp_markers") or []])
+            for i, r in enumerate(refs)}
+
+
+def _same(a, b) -> bool:
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
+        return abs(float(a) - float(b)) <= 1e-6
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def _copy_in(L, prep: dict, dest: dict, span, made: _Cleanup) -> dict:
+    """Copy the prepared clip to the span on `dest` and prove it: the copy matches it, and every other clip on the
+    track is exactly as it was."""
+    dest_ref = {"$obj": dest["ref"]}
+    now = L.call("track.info", track=dest_ref, include=["clips"])
+    _check_room(L, now, span)  # again: someone may have put something there meanwhile
+    rows = now.get("arrangement_clips") or []
+    before = _states(L, [r["ref"] for r in rows])
+    L.call("clip.duplicate", clip={"$obj": prep["ref"]}, to={"arrangement": span.start, "track": dest_ref})
+    after_rows = L.call("track.info", track=dest_ref, include=["clips"]).get("arrangement_clips") or []
+    new = [r for r in after_rows if r["ref"] not in before]
+    for r in new:
+        made.add(f"the clip at bar {L.to_bar(r['start']):g}", "clip.delete", clip={"$obj": r["ref"]})
+    after = _states(L, [r["ref"] for r in after_rows if r["ref"] in before])
+    changed = []
+    for ref, b in before.items():
+        a = after.get(ref)
+        if a is None:
+            changed.append(f"'{b['name']}' (bar {L.to_bar(b['start_time']):g}) is gone")
+            continue
+        diff = [k for k in b if not _same(b[k], a[k])]
+        if diff:
+            what = ", ".join(f"{k} {b[k]} → {a[k]}" for k in diff if k != "warp_markers")
+            if "warp_markers" in diff:
+                what = (what + ", " if what else "") + "its warp markers"
+            changed.append(f"'{b['name']}' (bar {L.to_bar(b['start_time']):g}): {what}")
+    if not changed and not new:
+        raise LiveError("LIVE_ERROR", "Live didn't copy the clip into the arrangement (no copy appeared).")
+    if changed or len(new) != 1:
+        extra = [f"a clip appeared at bar {L.to_bar(r['start']):g}" for r in new[1:]] if len(new) > 1 else []
+        if not new:
+            extra.append("no copy appeared")
+        raise LiveError("LIVE_ERROR", "Live changed music next to it while copying it in: "
+                                      + "; ".join(changed + extra) + ". The copy was taken away. To put the rest back, "
+                                      "use Live's Undo until those clips are as they were (it brings the copy back "
+                                      "too: delete it after), and check the track.")
+    copy = {"$obj": new[0]["ref"]}
+    got = _settle(L, copy, span.end - span.start, span.start)
+    off = [k for k in _COPIED if not _same(got.get(k), prep.get(k))]
+    marks = [(m["beat"], m["sample"]) for m in got.get("warp_markers") or []]
+    if not _same(marks, [(m["beat"], m["sample"]) for m in prep.get("warp_markers") or []]):
+        off.append("warp markers")
+    if off:
+        raise LiveError("LIVE_ERROR", f"Live's copy differs from the prepared clip ({', '.join(off)}).")
+    n = len(before)
+    return {"clip": _brief(L, got),
+            "checked": f"read back: it runs from bar {L.to_bar(span.start):g} to {L.to_bar(span.end):g} as asked, "
+                       f"and the {n} other clip{'' if n == 1 else 's'} on the track {'is' if n == 1 else 'are'} "
+                       "unchanged"}
 
 
 def _export_span(L, clip, file, bit_depth, start_bar, end_bar, start_beat, end_beat) -> dict:
@@ -501,7 +719,7 @@ def _export_prepare(L, file, tracks, start_bar, end_bar, start_beat, end_beat, t
     targets = _export_targets(file, [_safe_file(n) for n in names])
     saved = {k: song.get(k) for k in ("loop", "loop_start", "loop_length", "punch_in", "punch_out", "metronome",
                                       "arrangement_overdub", "current_song_time", "record_mode")}
-    saved_arms = {t["i"]: t["arm"] for t in snap["tracks"] if "arm" in t}
+    saved_arms = {t["ref"]: t["arm"] for t in snap["tracks"] if "arm" in t}  # by identity: tracks may move
     # Live records silence from a track input while the recorder is muted by someone else's solo, so when anything
     # is soloed the recorders and their sources join the solo for the length of the export.
     solo_in = bool(sources) and any(t.get("solo") for t in snap["tracks"] + snap.get("returns", []))
@@ -510,7 +728,8 @@ def _export_prepare(L, file, tracks, start_bar, end_bar, start_beat, end_beat, t
                          for r in saved_solos]
     # Recording in the arrangement also records into every armed track — and into the selected MIDI track when
     # Live's auto-arm is on — overwriting its clips over the range. So disarm everything and select a recorder.
-    steps += [{"op": "track.set", "args": {"track": i, "props": {"arm": False}}} for i, a in saved_arms.items() if a]
+    steps += [{"op": "track.set", "args": {"track": {"$obj": r}, "props": {"arm": False}}}
+              for r, a in saved_arms.items() if a]
     try:
         selected = L.call("find", target="song_view.selected_track")["$obj"]
     except LiveError:
@@ -569,8 +788,8 @@ def _cleanup_export(L, saved: dict, saved_arms: dict, refs: list | None = None, 
               "current_song_time"):
         if saved.get(k) is not None:
             steps.append({"op": "lom.set", "args": {"target": "song", "props": {k: saved[k]}}, "optional": True})
-    for i, armed in saved_arms.items():
-        steps.append({"op": "track.set", "args": {"track": i, "props": {"arm": armed}}, "optional": True})
+    for r, armed in saved_arms.items():
+        steps.append({"op": "track.set", "args": {"track": {"$obj": r}, "props": {"arm": armed}}, "optional": True})
     try:
         L.batch(steps, stop_on_error=False)
     except LiveError:

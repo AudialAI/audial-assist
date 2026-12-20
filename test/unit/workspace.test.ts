@@ -119,15 +119,27 @@ test("the instructions carry Live's quirks, and LIVE-QUIRKS.md beside them has t
   for (const f of ["CLAUDE.md", "AGENTS.md"]) {
     const c = read(ws, f).replace(/\s+/g, " ");
     expect(c).toContain("## Live quirks");
-    expect(c).toContain("live_time = analysis_time + pad");
-    expect(c).toContain("2257 / sample_rate");
+    // MP3 padding: measured per kind of file, not one number for every MP3 (2,257 for long files, 2,833 for 0.1 s hits)
+    expect(c).toContain("live_time = analysis_time + 2257 / sample_rate");
+    expect(c).toContain("2,833");
+    expect(c).toMatch(/into Live as a gapless WAV beside it/);
+    expect(c).toContain("never shift a clip's start marker to make up for MP3 padding");
+    // levels are measured, not read off settings or stopped meters
+    expect(c).toContain("Volume, clip gain, velocity and pan are settings, not levels");
+    expect(c).toContain("Meters read while Live is stopped measure nothing");
+    expect(c).toContain("say the balance is unverified");
+    // failures and stop conditions
+    expect(c).toContain("A failed placement is a failure");
+    expect(c).toMatch(/When the user says to stop on any error .* the first tool error is the end of the job/);
+    expect(c).toContain("`duplicate_track` it with `clips: false`");
     expect(c).toMatch(/after importing or un-warping a clip, set `loop_start = start_marker = 0`/i);
     expect(c).toContain("read `LIVE-QUIRKS.md`");
     expect(c).toMatch(/Live can't load a plug-in's own preset files \(`\.SerumPreset`, `\.vital`\)/);
     expect(c).toMatch(/give the preset's full path in your reply: the chat shows it as a file to drag onto the plug-in's window/);
   }
   const q = read(ws, "LIVE-QUIRKS.md").replace(/\s+/g, " ");
-  for (const must of ["51.18 ms", "Clip.crop()", "start_time = 0.025057", "Post Mixer"]) expect(q).toContain(must);
+  for (const must of ["51.18 ms", "Clip.crop()", "start_time = 0.025057", "Post Mixer", "2,833 samples later",
+    "Decoding/<file name>.wav"]) expect(q).toContain(must);
   expect(q.split(START)).toHaveLength(2);
   expect(q.split(END)).toHaveLength(2);
 });

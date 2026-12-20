@@ -5,9 +5,15 @@ Why 2257: ffmpeg (and soundfile) drop the MP3's encoder delay + the decoder's 52
 and don't decode the Info frame; Live keeps all three. His files: LAME delay 576 + 529 + one 1152-sample Info frame.
 
 `mp3_header` reads the file, not its name: an M4A named .mp3 starts with an `ftyp` box, not MPEG frames, and gets 0.
-`pad_for` gives the pad and whether it is the verified kind (MPEG-1 Layer III at 44.1 kHz with an Info/Xing frame, and
-the measured LAME delay when it has a tag); any other MP3 gets its LAME delay + 529 + one frame (0 without a tag),
-unverified (the tool flags it: "this MP3's timing in Live isn't verified; check it by ear").
+`pad_for` gives the pad and whether it is verified: MPEG-1 Layer III at 44.1 kHz with an Info/Xing frame, the measured
+LAME delay when it has a tag, and at least VERIFIED_MIN_S long. Any other MP3 gets its LAME delay + 529 + one frame (0
+without a tag), unverified (the tool flags it: "this MP3's timing in Live isn't verified; check it by ear").
+
+The header doesn't decide Live's pad. Measured 2026-12-20 on Live 12.4's decoding cache (Live's own decode of each
+file) against the gapless decode: 382 songs and stems of 108–412 s, from several encoders, all 2257; five 0.1 s sample-
+pack hits with the same header (ffmpeg's LAME, delay 576, Info frame, 44.1 kHz) all 2833. Lengths in between weren't
+measured. So a pad is verified only in the measured range, and an MP3 outside it goes into Live as a gapless WAV
+(`needs_gapless`, audio_io.gapless_wav): a WAV has no pad in Live, whatever Live's MP3 decoder does.
 """
 from __future__ import annotations
 
@@ -18,6 +24,7 @@ MP3_PAD_SAMPLES = 2257
 DECODER_DELAY = 529  # samples every MP3 decoder adds (LAME's documented decoder delay)
 VERIFIED_DELAY = 576  # the LAME encoder delay of the files Live's pad was measured on (576 + 529 + 1152 = 2257)
 VERIFIED_RATE = 44100
+VERIFIED_MIN_S = 100.0  # the shortest files measured at 2257 were 108 s; 0.1 s hits measured 2833
 _SCAN = 1 << 16  # bytes after the ID3 tag searched for the first frame
 _NOT_MP3 = (b"RIFF", b"FORM", b"fLaC", b"OggS", b"caff", b"MThd")  # containers that are never MPEG audio
 
@@ -34,6 +41,9 @@ class Mp3Header:
     frame_samples: int  # 1152 (MPEG-1), 576 (MPEG-2/2.5)
     xing: bool  # the first frame is an Info/Xing frame (no audio)
     lame_delay: int | None  # encoder delay from the LAME tag (LAME, Lavc, Lavf), None without one
+    lame_padding: int | None = None  # samples the encoder added at the end (same tag)
+    frames: int | None = None  # audio frames, from the Info/Xing tag
+    seconds: float | None = None  # length: from the frame count, else estimated from the file's size (constant bitrate)
 
 
 def _frame(b: bytes, i: int) -> tuple[str, int, int, int] | None:
@@ -82,13 +92,24 @@ def mp3_header(path: str) -> Mp3Header | None:
         side = (17 if mode == 3 else 32) if v == "1" else (9 if mode == 3 else 17)
         x = j + 4 + side
         xing = b[x:x + 4] in (b"Xing", b"Info")
-        delay = None
+        delay = padding = frames = None
         if xing:
             flags = int.from_bytes(b[x + 4:x + 8], "big")
+            if flags & 1:
+                frames = int.from_bytes(b[x + 8:x + 12], "big")
             q = x + 8 + 4 * bool(flags & 1) + 4 * bool(flags & 2) + 100 * bool(flags & 4) + 4 * bool(flags & 8)
             if b[q:q + 4] in (b"LAME", b"Lavc", b"Lavf") and q + 24 <= len(b):  # ffmpeg's mp3dec reads these
                 delay = b[q + 21] << 4 | b[q + 22] >> 4
-        return Mp3Header(v, 3, sr, 1152 if v == "1" else 576, xing, delay)
+                padding = (b[q + 22] & 15) << 8 | b[q + 23]
+        fs = 1152 if v == "1" else 576
+        if frames is not None:  # less the encoder's delay and padding, when the tag says
+            seconds = max(0, frames * fs - (delay or 0) - (padding or 0)) / sr
+        else:  # no count: the rest of the file in frames of this one's size
+            try:
+                seconds = max(0, os.path.getsize(path) - start - j - (length if xing else 0)) / length * fs / sr
+            except OSError:
+                seconds = None
+        return Mp3Header(v, 3, sr, fs, xing, delay, padding, frames, seconds)
     return None
 
 
@@ -124,10 +145,18 @@ def pad_for(path: str) -> tuple[float, bool]:
         return 0.0, True
     if (h.version == "1" and h.layer == 3 and h.sample_rate == VERIFIED_RATE and h.xing
             and h.lame_delay in (None, VERIFIED_DELAY)):
-        return MP3_PAD_SAMPLES / VERIFIED_RATE, True
+        # the kind measured at 2257; outside the measured lengths the same header has measured 2833
+        return MP3_PAD_SAMPLES / VERIFIED_RATE, h.seconds is not None and h.seconds >= VERIFIED_MIN_S
     if h.lame_delay is None:
         return 0.0, False
     return (h.lame_delay + DECODER_DELAY + h.frame_samples) / h.sample_rate, False
+
+
+def needs_gapless(path: str) -> bool:
+    """An MP3 whose pad in Live isn't verified (pad_for): placed in Live, it goes as its gapless decode in a WAV."""
+    if mp3_header(path) is None and (_container(path) is not None or not _mpeg_by_name_or_decoder(path)):
+        return False
+    return not pad_for(path)[1]
 
 
 def live_pad(path: str, sr: float) -> float:

@@ -2,7 +2,7 @@
 import os
 
 from .dispatch import NOT_YET, OpError, Pending
-from .lom import _safe_name, clip_of, find_slot, find_track, resolve, walk
+from .lom import _safe_name, arm_states, clip_of, find_slot, find_track, resolve, restore_arms, walk
 from .ops_set import _clip_info, _track_row
 
 AUDIO_EXTS = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".mp4", ".aac", ".alac", ".caf")
@@ -124,12 +124,26 @@ def _secs_at(c, beat):
     return t0 + (beat - b0) * (t1 - t0) / (b1 - b0)
 
 
+def _file_seconds(c):
+    """The clip's file length in seconds (None when Live doesn't say)."""
+    try:
+        return float(c.sample_length) / float(c.sample_rate)
+    except Exception:
+        return None
+
+
 def _add_marker(ctx, c, beat, secs=None):
+    """True when a warp marker at `beat` pinned to `secs` is there afterwards (see _add_marker_why)."""
+    return _add_marker_why(ctx, c, beat, secs) is None
+
+
+def _add_marker_why(ctx, c, beat, secs=None):
     """Add a warp marker at `beat` (clip beats) pinned to `secs` (seconds in the file; None = keep the timing).
 
     Live's Python API takes a WarpMarker; Max's takes a dict. Each form is tried and the markers read back: a try
-    that Live ignores, or that lands somewhere else, has whatever it added taken out again. True when the marker is
-    there."""
+    that Live ignores, or that lands somewhere else, has whatever it added taken out again. None when the marker is
+    there; otherwise why not, in words that tell a marker past the file's end, one at its last sample, one Live
+    refused, one it put somewhere else and one it ignored apart (P04)."""
     if secs is None:
         secs = _secs_at(c, beat)
     cls = getattr(getattr(ctx.live, "Clip", None), "WarpMarker", None)
@@ -137,36 +151,67 @@ def _add_marker(ctx, c, beat, secs=None):
     if cls is not None:
         tries += [lambda: cls(sample_time=secs, beat_time=beat), lambda: cls(secs, beat)]
     tries.append(lambda: {"beat_time": beat, "sample_time": secs})
+    refused, form, elsewhere = [], [], []
     for make in tries:
         before = _markers(c)
         try:
             c.add_warp_marker(make())
-        except Exception:
+        except TypeError as e:  # the other API's form
+            form.append(str(e))
+            continue
+        except Exception as e:
+            refused.append(str(e) or type(e).__name__)
             continue
         if _has_marker(c, beat, secs):
-            return True
+            return None
         for b, t in _markers(c):  # undo what this try added
             if not any(abs(b - b2) < MARKER_EPS and abs(t - t2) < MARKER_EPS for b2, t2 in before):
+                elsewhere.append((b, t))
                 try:
                     c.remove_warp_marker(b)
                 except Exception:
                     pass
-    return False
+    where = ""
+    end = _file_seconds(c)
+    if end is not None:
+        try:
+            sr = float(c.sample_rate)
+        except Exception:
+            sr = 0.0
+        if secs > end + 1e-9:
+            where = "it is %s past the file's end (%.6f s); " % (
+                "%.2f samples" % ((secs - end) * sr) if sr else "%.6f s" % (secs - end), end)
+        elif sr and abs(secs - end) * sr <= 0.5:
+            where = "it is at the file's last sample (%.6f s); " % end
+    if refused:
+        return where + "Live refused it: " + "; ".join(sorted(set(refused)))
+    if elsewhere:
+        return where + "Live put it at " + ", ".join("%.6f s (beat %g)" % (t, b) for b, t in elsewhere)
+    if len(form) == len(tries):  # no form was accepted at all
+        return where + "Live refused every form of it: " + "; ".join(sorted(set(form)))
+    return where + "Live didn't add it"
 
 
 def _set_end(c, end):
-    """End a clip at `end` (its marker units), whichever of end marker and loop end Live wants changed first."""
+    """End a clip at `end` (its marker units), whichever of end marker and loop end Live wants changed first.
+    None when both took; otherwise why not (Live's words, or where it kept them)."""
+    errors = []
     for order in (("end_marker", "loop_end"), ("loop_end", "end_marker")):
         for attr in order:
             try:
                 setattr(c, attr, end)
-            except Exception:
-                pass
+            except Exception as e:
+                errors.append("%s: %s" % (attr, e))
         try:
             if abs(c.end_marker - end) < 1e-6 and abs(c.loop_end - end) < 1e-6:
-                return
-        except Exception:
-            return
+                return None
+        except Exception as e:
+            return "Live didn't say where the clip ends (%s)" % e
+    try:
+        kept = "Live kept the end marker at %g and the loop end at %g" % (c.end_marker, c.loop_end)
+    except Exception:
+        kept = "Live didn't take it"
+    return kept + (" (%s)" % "; ".join(sorted(set(errors))) if errors else "")
 
 
 def op_clip_warp_to(ctx, a):
@@ -187,14 +232,27 @@ def op_clip_warp_to(ctx, a):
             c.remove_warp_marker(b)
         except Exception:  # the shadow marker can't be deleted
             pass
-    missing = [[b, t] for b, t in want[1:] if not _add_marker(ctx, c, b, t)]
+    missing, why = [], []
+    for b, t in want[1:]:
+        reason = _add_marker_why(ctx, c, b, t)
+        if reason is not None:
+            missing.append([b, t])
+            why.append(reason)
+    end_why = None
     if a.get("end") is not None:
-        _set_end(c, float(a["end"]))
+        end_why = _set_end(c, float(a["end"]))
     d = _clip_info(ctx, c)
     d["warp_markers"] = [{"beat": b, "sample": t} for b, t in _markers(c)]
+    d["file_seconds"] = _file_seconds(c)
     d["matched"] = not missing
     if missing:
         d["missing"] = missing
+        d["why_missing"] = why
+    if a.get("end") is not None:
+        d["end_asked"] = float(a["end"])
+        d["end_set"] = end_why is None
+        if end_why is not None:
+            d["end_why"] = end_why
     return d
 
 
@@ -310,8 +368,9 @@ def op_convert(ctx, a):
     """Live 12's Conversions module (Convert Drums/Harmony/Melody to New MIDI Track, Simpler conversions).
 
     Live converts in the background and adds the new track later, so the reply waits for that track (it is not a
-    no-op when Live hasn't finished yet). Live arms the track it makes; it is disarmed here so it doesn't record or
-    take the keyboard. While a conversion is unfinished, another one is refused.
+    no-op when Live hasn't finished yet). Live arms the track it makes, which with Exclusive Arm disarms the user's:
+    the new track is disarmed here and every other track's arm put back. While a conversion is unfinished, another
+    one is refused.
     """
     kind = a.get("kind")
     if kind not in _CONVERSIONS:
@@ -334,6 +393,7 @@ def op_convert(ctx, a):
                                   "its track yet. Don't convert again: check the track list for the new track in a "
                                   "moment." % int(now - busy["at"]))
     before = set(ctx.reg.ref(t) for t in song.tracks)
+    arms = arm_states(ctx)
     ctx.cache["convert"] = {"tracks": len(before), "at": now}
     try:
         if kind == "slices_to_drum_rack":
@@ -372,14 +432,9 @@ def op_convert(ctx, a):
         ctx.cache.pop("convert", None)
         rows = []
         tracks = list(song.tracks)
+        changed = set(restore_arms(ctx, arms, lost_only=True))  # new tracks disarmed, the user's re-armed
         for t in new:
-            disarmed = False
-            try:
-                if t.can_be_armed and t.arm:
-                    t.arm = False
-                    disarmed = True
-            except Exception:
-                pass
+            disarmed = ctx.reg.ref(t) in changed
             i = next((k for k, x in enumerate(tracks) if ctx.reg.ref(x) == ctx.reg.ref(t)), None)
             row = _track_row(ctx, t, i, {}, {"clips"})
             row["disarmed"] = disarmed

@@ -1,7 +1,7 @@
 {
   "name": "audial-live",
   "displayName": "Audial for Ableton Live",
-  "version": "0.1.10",
+  "version": "0.1.11",
   "description": "Work in your open Ableton Live Set from Claude: tracks, clips, notes, devices and presets, mixer, scenes, automation and the arrangement, plus audio and MIDI import and export. Runs on your computer and talks only to Live.",
   "author": {
     "name": "Audial",

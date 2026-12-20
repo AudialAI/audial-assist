@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "audial-live"
-version = "0.1.10"
+version = "0.1.11"
 description = "Audial for Ableton Live: a fast MCP server that controls Ableton Live — tracks, clips, notes, devices, mixer, browser, plus audio and MIDI import and export."
 readme = "README.md"
 license = "Apache-2.0"

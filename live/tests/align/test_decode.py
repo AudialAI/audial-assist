@@ -125,18 +125,23 @@ def _lame_like(path, frame: bytes, info: bytes | None, id3: int = 0):
     return str(path)
 
 
-def _info(delay: int) -> bytes:
-    """An Info tag (frames + bytes + TOC + quality) and a LAME tag carrying `delay` (12 bits) and padding 0."""
+def _info(delay: int, frames: int = 5000) -> bytes:
+    """An Info tag (frames + bytes + TOC + quality) counting `frames` (5000: 131 s, in the range Live's pad was
+    measured on) and a LAME tag carrying `delay` (12 bits) and padding 0."""
     lame = b"LAME3.100" + b"\x00" * 12 + bytes((delay >> 4, (delay & 15) << 4, 0))
-    return b"Info" + (15).to_bytes(4, "big") + b"\x00" * (4 + 4 + 100 + 4) + lame
+    return b"Info" + (15).to_bytes(4, "big") + frames.to_bytes(4, "big") + b"\x00" * (4 + 100 + 4) + lame
 
 
 def test_mp3_pad_from_the_header(tmp_path):
-    """His 2257 for the verified kind (MPEG-1 Layer III, 44.1 kHz, an Info frame, LAME delay 576); other MP3s: LAME
-    delay + 529 + one frame, flagged unverified, or 0 without a LAME tag; an M4A named .mp3 gets 0 (its container)."""
+    """His 2257 for the verified kind (MPEG-1 Layer III, 44.1 kHz, an Info frame, LAME delay 576, at least 100 s long);
+    the same header on a shorter file: 2257, unverified; other MP3s: LAME delay + 529 + one frame, flagged unverified,
+    or 0 without a LAME tag; an M4A named .mp3 gets 0 (its container)."""
     v1_44, v1_48, v2_22 = b"\xff\xfb\x90\x64", b"\xff\xfb\x94\x64", b"\xff\xf3\x80\x64"  # 128/128/64 kbps, stereo
     cases = [
         (_lame_like(tmp_path / "a.mp3", v1_44, _info(576), id3=300), 2257 / 44100, True),
+        # the same header on a 0.1 s file: Live measured 2833 on those, so 2257 is only an estimate there
+        (_lame_like(tmp_path / "a5.mp3", v1_44, _info(576, frames=5)), 2257 / 44100, False),
+        (_lame_like(tmp_path / "a90.mp3", v1_44, _info(576, frames=3445)), 2257 / 44100, False),  # 90 s
         (_lame_like(tmp_path / "b.mp3", v1_44, _info(1105)), (1105 + 529 + 1152) / 44100, False),
         (_lame_like(tmp_path / "c.mp3", v1_48, _info(576)), (576 + 529 + 1152) / 48000, False),
         (_lame_like(tmp_path / "d.mp3", v2_22, _info(576)), (576 + 529 + 576) / 22050, False),
