@@ -80,6 +80,7 @@ def test_a_warp_live_refuses_fails_without_touching_the_destination(tool, stack,
     err = tool.fails("import_audio", files=[drums], track=1, like_clip={"track": 0, "arrangement": 0}, beat=160,
                      end_beat=170)
     assert "warp marker" in err and "Nothing was placed" in err
+    assert "Live didn't add it" in err  # ignored, not refused or past the end
     assert _state(kick) == before
     assert len(stack.song.tracks) == 2 and all(not s.has_clip for t in stack.song.tracks for s in t.clip_slots)
 
@@ -100,6 +101,8 @@ def test_a_partly_taken_warp_fails_and_names_the_missing_marker(tool, stack, tmp
     err = tool.fails("import_audio", files=[drums], track=1, like_clip={"track": 0, "arrangement": 0}, beat=160,
                      end_beat=170)
     assert "beat 10" in err and "Nothing was placed" in err
+    assert "Live refused it: Invalid warp marker position" in err  # Live's own words, for this marker only
+    assert err.count("Live refused it") == 1
     assert _state(kick) == before and len(stack.song.tracks) == 2
 
 

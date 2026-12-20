@@ -539,17 +539,22 @@ def _prepare(L, file: Path, host: dict, slot: int, span, warped: bool, name: str
         fit = L.call("clip.warp_to", clip=clip, markers=span.markers, end=length)
         if not fit["matched"]:
             secs = audio_io.info(file)["seconds"]
-            miss = ", ".join(f"beat {b:g} at {t:.6f} s" for b, t in fit.get("missing") or [])
-            raise LiveError("LIVE_ERROR", f"Live didn't take the warp marker{'s' if ',' in miss else ''} at {miss} "
-                                          f"(the prepared file is {secs:.6f} s long), so it can't play the right "
+            why = fit.get("why_missing") or []
+            miss = "; ".join(f"beat {b:g} at {t:.6f} s" + (f" ({why[i]})" if i < len(why) else "")
+                             for i, (b, t) in enumerate(fit.get("missing") or []))
+            many = len(fit.get("missing") or []) > 1
+            raise LiveError("LIVE_ERROR", f"Live didn't take the warp marker{'s' if many else ''} at {miss}; "
+                                          f"the prepared file is {secs:.6f} s long. So it can't play the right "
                                           "moment at every beat.")
-    got = _settle(L, clip, length)
+    end_why = fit.get("end_why") if warped and span.markers else None
+    got = _settle(L, clip, length, hint=end_why and f"setting the end, {end_why}")
     return dict(got, ref=info["ref"])
 
 
-def _settle(L, clip: dict, length: float, start: float | None = None) -> dict:
+def _settle(L, clip: dict, length: float, start: float | None = None, hint: str | None = None) -> dict:
     """clip.info once Live reports `length` (and `start`) twice running; an error naming what Live reported if it
-    doesn't within SETTLE_S."""
+    doesn't within SETTLE_S, and `hint` (what Live said when the end was set) when there is one. A late but right
+    length (P06a) passes: an end that read wrong when it was set only fails once it never settles."""
     until = time.monotonic() + SETTLE_S
     seen: list[float] = []
     good = 0
@@ -569,7 +574,7 @@ def _settle(L, clip: dict, length: float, start: float | None = None) -> dict:
     trail = " → ".join(f"{x:g}" for x in seen)
     how = f"it went {trail}" if len(seen) > 1 else "it stayed there"
     raise LiveError("LIVE_ERROR", f"Live still reports the clip as {n:g} beats long{where} after {SETTLE_S:g} s "
-                                  f"(it should be {length:g}): {how}.")
+                                  f"(it should be {length:g}): {how}" + (f"; {hint}" if hint else "") + ".")
 
 
 def _states(L, refs: list) -> dict:
