@@ -329,7 +329,8 @@ export class ClaudeChat extends EventEmitter implements ChatAdapter {
       return;
     }
     this.permissions.set(requestId, { input, key });
-    this.emitEvent({ type: "permission", id: requestId, title: `Allow: ${toolTitle(name)}`, detail: toolDetail(name, input), canAlways: true, tool: name });
+    const toolId = typeof req.tool_use_id === "string" ? req.tool_use_id : undefined; // its result's id, if it's denied
+    this.emitEvent({ type: "permission", id: requestId, title: `Allow: ${toolTitle(name)}`, detail: toolDetail(name, input), canAlways: true, tool: name, toolId });
   }
 
   private cancelled(requestId: string): void {

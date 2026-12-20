@@ -634,3 +634,81 @@ test("after a failed step, a paid job in a turn the user asked to stop on errors
   adapter.say({ type: "permission", id: "p4", title: "Allow: Stem split", detail: "", canAlways: true, tool: "mcp__audial__stem_split" });
   expect(answers.at(-1)).toEqual(["p4", "once", undefined]);
 });
+
+// The gate's view of the turn: kept by the session, not read off the chat's items (which drop the oldest past 300)
+function stopSession() {
+  return import("../../src/main/audial/gate").then(({ stopGate }) => {
+    const adapter = new FakeAdapter();
+    const answers: [string, string, string | undefined][] = [];
+    let steerOk = true;
+    Object.assign(adapter, {
+      answer: (id: string, d: string, reason?: string) => { answers.push([id, d, reason]); },
+      steer: () => steerOk,
+    });
+    const gate = (tool: string | undefined, turn?: Parameters<typeof stopGate>[0]) => {
+      if (tool === "mcp__audial__master") return { do: "deny" as const, message: "Not run: no plan." };
+      if (!tool?.startsWith("mcp__audial__")) return { do: "pass" as const };
+      const stop = stopGate(turn);
+      return stop ? { do: "deny" as const, message: stop } : { do: "allow" as const };
+    };
+    const s = new ChatSession({ agent: "claude", adapter, logFile: path.join(tmpdir(), `stop-${Math.random()}.json`), gate });
+    const split = (id: string) => adapter.say({ type: "permission", id, title: "Allow: Stem split", detail: "", canAlways: true, tool: "mcp__audial__stem_split" });
+    return { adapter, s, answers, split, noSteer: () => { steerOk = false; } };
+  });
+}
+
+test("the stop still holds in a long chat (the chat keeps only its last 300 items)", async () => {
+  const { adapter, s, answers, split } = await stopSession();
+  await s.start(spec(null), {});
+  for (let i = 0; i < 160; i++) { s.send(`turn ${i}`, []); reply(adapter); }
+  s.send("Split the stems. Stop on any error and report the exact failure.", []);
+  adapter.say({ type: "tool", id: "r", name: "Read", title: "Read a file", status: "error", output: "This tool cannot read binary files." });
+  split("p1");
+  expect(answers.at(-1)?.[1]).toBe("deny");
+  expect(answers.at(-1)?.[2]).toContain("Read a file: This tool cannot read binary files.");
+});
+
+test("a call the user denied, or the app refused, is not an earlier failure", async () => {
+  const { adapter, s, answers, split } = await stopSession();
+  await s.start(spec(null), {});
+  s.send("Tidy the set and split the stems. Stop on any error.", []);
+  // Claude Code returns a denied call as an error result for the same tool call
+  adapter.say({ type: "permission", id: "b", title: "Allow: Run a command", detail: "rm x", canAlways: true, tool: "Bash", toolId: "tu-b" });
+  s.answer("b", "deny");
+  adapter.say({ type: "tool", id: "tu-b", name: "Bash", title: "Run a command", status: "error", output: "The user clicked Deny." });
+  adapter.say({ type: "permission", id: "m", title: "Allow: Master", detail: "", canAlways: true, tool: "mcp__audial__master", toolId: "tu-m" });
+  adapter.say({ type: "tool", id: "tu-m", name: "mcp__audial__master", title: "Master", status: "error", output: "Not run: no plan." });
+  // an adapter that gives no call id: the next error of that tool is the denial
+  adapter.say({ type: "permission", id: "c", title: "Allow: Delete tracks", detail: "", canAlways: true, tool: "audial-live/delete_tracks" });
+  s.answer("c", "deny");
+  adapter.say({ type: "tool", id: "tu-c", name: "mcp__audial-live__delete_tracks", title: "Delete tracks", status: "error", output: "user cancelled" });
+  split("p1");
+  expect(answers.at(-1)).toEqual(["p1", "once", undefined]);
+  // a real failure after them still counts
+  adapter.say({ type: "tool", id: "tu-r", name: "Read", title: "Read a file", status: "error", output: "binary" });
+  split("p2");
+  expect(answers.at(-1)?.[1]).toBe("deny");
+});
+
+test("a message read after the reply ended starts a new turn; one read mid-reply can take the stop back", async () => {
+  const { adapter, s, answers, split } = await stopSession();
+  await s.start(spec(null), {});
+  s.send("Split the stems. Stop on any error.", []);
+  adapter.say({ type: "tool", id: "r", name: "Read", title: "Read a file", status: "error", output: "binary" });
+  s.send("OK, go ahead with the split anyway.", []); // handed over mid-reply
+  adapter.emit("taken", (s as unknown as { queue: { id: string }[] }).queue[0].id);
+  split("p1");
+  expect(answers.at(-1)).toEqual(["p1", "once", undefined]);
+  adapter.say({ type: "turn-end", stopped: false });
+  // the same instruction again, then a message handed over during the reply and read only after it ended
+  s.send("Split the other file. Stop on any error.", []);
+  adapter.say({ type: "tool", id: "r2", name: "Read", title: "Read a file", status: "error", output: "binary" });
+  split("p2");
+  expect(answers.at(-1)?.[1]).toBe("deny");
+  s.send("Use the .aif instead and split that.", []);
+  const id = (s as unknown as { queue: { id: string }[] }).queue[0].id;
+  adapter.say({ type: "turn-end", stopped: false });
+  adapter.emit("taken", id); // Claude Code starts the next reply for it
+  split("p3");
+  expect(answers.at(-1)).toEqual(["p3", "once", undefined]);
+});

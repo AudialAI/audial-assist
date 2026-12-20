@@ -10,7 +10,7 @@ import type { AgentId, LaunchSpec, Speed } from "../../shared/types";
 import type { ChatAdapter, ToolServer } from "./adapter";
 import { imageMime } from "./util";
 import { quotePath } from "../../shared/attach";
-import { turnSoFar, type TurnSoFar } from "./stops";
+import { TurnWatch, type TurnSoFar } from "./stops";
 
 /**
  * Events: "event" (seq: number, e: ChatEvent), "chat-id" (id), "turn-end" ({stopped}), "permission" ({id, title}),
@@ -57,7 +57,7 @@ export class ChatSession extends EventEmitter {
   /** Stop or ↑ is taking the queue back: nothing more is handed to the assistant meanwhile. */
   private takingBack = false;
   /** Where the turn now running starts in the items (its first user message). */
-  private turnFrom = 0;
+  private readonly turn = new TurnWatch();
 
   /**
    * `context`: text to put before each message the assistant is sent (not shown in the chat). `steerContext`: the
@@ -114,22 +114,35 @@ export class ChatSession extends EventEmitter {
   private onEvent(ev: ChatEvent): void {
     if (this.dead && ev.type !== "turn-end") return;
     let e = ev;
+    if (e.type === "permission") this.turn.permission(e.id, e.tool, e.toolId);
+    if (e.type === "permission-done" && e.status === "denied") this.turn.denied(e.id);
     if (e.type === "permission" && this.gate) {
-      const g = this.gate(e.tool, turnSoFar(this.st, this.turnFrom));
+      const g = this.gate(e.tool, this.turn.soFar());
       if (g.do === "allow") return this.adapter.answer(e.id, "once");
-      if (g.do === "deny") return this.adapter.answer(e.id, "deny", g.message);
+      if (g.do === "deny") {
+        this.turn.denied(e.id);
+        return this.adapter.answer(e.id, "deny", g.message);
+      }
       if (g.do === "offer") {
         this.declined.set(e.id, g.declined);
         e = { ...e, audial: g.audial, canAlways: false };
       }
     }
     this.apply(e);
+    if (e.type === "tool" && e.status) this.toolEnded(e.id, e.status);
     if (e.type === "permission") this.emit("permission", { id: e.id, title: e.title });
     if (e.type === "turn-end") {
       this.save();
       this.emit("turn-end", { stopped: e.stopped });
       this.afterReply(e.stopped);
     }
+  }
+
+  /** Tells the turn's watch how a tool call ended, with its name and title from the chat. */
+  private toolEnded(id: string, status: string): void {
+    const last = this.st.items[this.st.items.length - 1];
+    const p = last?.role === "assistant" ? last.parts.find((x) => x.kind === "tool" && x.id === id) : undefined;
+    if (p?.kind === "tool") this.turn.tool(id, status, p.name, p.title, p.output);
   }
 
   private apply(e: ChatEvent): void {
@@ -164,7 +177,7 @@ export class ChatSession extends EventEmitter {
 
   /** Sends messages as one (each shows in the chat), with the context read first. */
   private deliver(msgs: Outgoing[]): void {
-    this.turnFrom = this.st.items.length;
+    this.turn.start(msgs.map((m) => m.text));
     for (const m of msgs) this.apply({ type: "user", id: m.id, at: m.at, text: m.text, files: m.files });
     const text = msgs.map((m) => m.text).filter(Boolean).join("\n\n");
     const files = msgs.flatMap((m) => m.files).filter((f, i, all) => all.findIndex((g) => g.path === f.path) === i);
@@ -211,6 +224,9 @@ export class ChatSession extends EventEmitter {
     const i = this.queue.findIndex((w) => w.id === id);
     if (i < 0 || this.dead) return;
     const [w] = this.queue.splice(i, 1);
+    // read mid-reply it joins this turn; read after the reply ended it starts the next one
+    if (this.st.working) this.turn.add(w.text);
+    else this.turn.start([w.text]);
     this.apply({ type: "user", id: w.id, at: w.at, text: w.text, files: w.files });
     // A reply runs again (Claude Code starts one for a message it read after the last one ended): hand over the rest,
     // in order, unless they're being taken back.
@@ -339,6 +355,7 @@ export class ChatSession extends EventEmitter {
   answer(id: string, d: ChatDecision): void {
     const reason = d === "deny" ? this.declined.get(id) : undefined;
     this.declined.delete(id);
+    if (d === "deny") this.turn.denied(id);
     this.adapter.answer(id, d, reason);
   }
   models(): Promise<ChatModel[]> { return this.adapter.models(); }

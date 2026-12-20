@@ -49,7 +49,7 @@ export type ChatEvent =
   | { type: "tool"; id: string; name?: string; title?: string; detail?: string; status?: ToolStatus; output?: string }
   // tool: the assistant's own name for it (mcp__audial__stem_split, audial/stem_split, audial_stem_split), for the app's
   // own decisions (main/audial/gate.ts). audial: the card offers one of Audial's jobs to a user without a plan.
-  | { type: "permission"; id: string; title: string; detail: string; canAlways: boolean; tool?: string; audial?: AudialOffer }
+  | { type: "permission"; id: string; title: string; detail: string; canAlways: boolean; tool?: string; toolId?: string; audial?: AudialOffer }
   | { type: "permission-done"; id: string; status: "allowed" | "denied" | "expired" }
   | { type: "error"; text: string }
   | { type: "turn-end"; stopped: boolean }

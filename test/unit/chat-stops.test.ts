@@ -62,3 +62,37 @@ test("a paid job after a failure in a turn the user asked to stop is refused, wi
   expect(stopGate({ stopOnError: false, failed })).toBeNull(); // no stop condition: the usual rules
   expect(stopGate({ stopOnError: true, failed: null })).toBeNull(); // nothing failed
 });
+
+test("plain ways of saying stop if something fails are recognised", () => {
+  for (const t of [
+    "If it fails, stop.",
+    "If there's an error, stop.",
+    "If you hit an error, stop.",
+    "Stop immediately if anything fails.",
+    "Don't continue if anything fails.",
+    "Do not go on if a step fails.",
+    "If any of the steps fail, stop.",
+    "If the split fails, stop and tell me.",
+    "If something goes wrong, stop and report it.",
+  ]) expect(asksToStopOnError(t), t).toBe(true);
+});
+
+test("saying not to stop, or stop as music, is not a stop condition", () => {
+  for (const t of [
+    "Don't stop on errors, just log them.",
+    "Never stop on error.",
+    "Do not stop on any error.",
+    "If something fails, don't stop — try another way.",
+    "If anything fails, keep going and don't stop.",
+    "Stop on a problem chord.",
+    "Stop at the first failed take and loop it.",
+  ]) expect(asksToStopOnError(t), t).toBe(false);
+});
+
+test("a later message telling it to go on takes back the stop", async () => {
+  const { stopsOnError } = await import("../../src/main/chat/stops");
+  expect(stopsOnError(["Stop on any error.", "OK, go ahead with the split anyway."])).toBe(false);
+  expect(stopsOnError(["Stop on any error.", "Ignore that error and keep going."])).toBe(false);
+  expect(stopsOnError(["Stop on any error.", "Also use the bass track."])).toBe(true);
+  expect(stopsOnError(["Go ahead anyway.", "Now stop on any error."])).toBe(true);
+});
