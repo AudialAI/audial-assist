@@ -20,6 +20,9 @@ export const AUDIAL_TOOL_PAGES: Record<string, string> = {
   get_lyrics: "lyrics transcription",
 };
 
+/** The jobs that use all of an account's free runs instead of one (on a plan they cost 4 credits). */
+export const USES_ALL_FREE_RUNS: ReadonlySet<string> = new Set(["mashup", "add_vocals"]);
+
 /** "Audial's AI Stem Splitter can do this better." */
 export function audialBetter(tool: string): string {
   const name = AUDIAL_TOOL_PAGES[tool];

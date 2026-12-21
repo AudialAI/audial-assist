@@ -4,7 +4,8 @@
 // - with free runs left the user decides, on a card that offers a free run, the tools page, or doing it without Audial;
 // - signed out, or out of free runs, the assistant is told to do it with Live's own tools, and after the reply a
 //   quieter note says Audial can do it better (at most once a run of the app, once a week for each tool).
-import { audialBetter } from "../../shared/audialTools";
+import { audialBetter, USES_ALL_FREE_RUNS } from "../../shared/audialTools";
+import type { AudialOffer } from "../../shared/chat";
 import type { AudialStatus, Freedom, ToolKind, ToolManifest } from "../../shared/types";
 import { approvalFor, isAudialJob } from "../agents/permissions";
 import type { TurnSoFar } from "../chat/stops";
@@ -13,7 +14,7 @@ export type Gate =
   | { do: "pass" } // the usual card
   | { do: "allow" }
   | { do: "deny"; message: string; tip: boolean }
-  | { do: "offer"; audial: { line: string; remaining: number | null } };
+  | { do: "offer"; audial: AudialOffer };
 
 const OWN_WAY = "Do it with Live's own tools if you can, or say plainly what can't be done without Audial. "
   + "Don't call Audial's tools again unless the user asks for Audial.";
@@ -41,7 +42,8 @@ export function audialGate(tool: string, kind: ToolKind, s: AudialStatus, freedo
   // if it can't run.
   if (s.error || s.subscribed !== false) return asIs;
   if (s.remaining === 0) return { do: "deny", message: `Not run: the user has no Audial plan and no free runs left. ${OWN_WAY}`, tip: true };
-  return { do: "offer", audial: { line: audialBetter(tool), remaining: s.remaining ?? null } };
+  const audial: AudialOffer = { line: audialBetter(tool), remaining: s.remaining ?? null };
+  return { do: "offer", audial: USES_ALL_FREE_RUNS.has(tool) ? { ...audial, usesAll: true } : audial };
 }
 
 /** How long before the quieter note may name the same tool again. */

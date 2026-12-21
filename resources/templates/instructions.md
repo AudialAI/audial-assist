@@ -110,15 +110,25 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
      (the new voice over the clip's music) at the same position onto a new track, "<clip> (Vocal to Vocal with music)".
      Leave the original clip as it is. If it is warped, say the new clip may need the same warping.
 - **Vocals over a beat.** When someone wants vocals sung over a beat or clip, use `add_vocals`.
-  1. Find the beat. If it's one audio clip, use `export_clip_audio` with its bars. If it's MIDI or several tracks, use
-     `export_audio` on that bar range with `tap: post_fx`.
+  1. Find the beat. It must be 30 s to 6 min long (for a longer song, take the section the user wants). If it's one
+     audio clip in the arrangement, `export_clip_audio` it to `./exports` with its bars (`start_bar`, `end_bar`) and
+     read the result's `seconds_in_file`: keep that export only if `seconds_in_file` starts at 0 (the export begins
+     at second 0 of the clip's file). Otherwise (a trimmed or split clip, a few bars of it, a clip warped to a
+     downbeat after a pickup), and for MIDI or several tracks, bounce the bars the beat plays with `export_audio`
+     to `./exports` (the master: leave out `tracks`; `start_bar`, `end_bar`). For a short or looping clip, bounce
+     the bars it should play with `export_audio`, as many as the song section the user wants and at least 30 s;
+     if it doesn't play that long in the arrangement yet, ask before you loop or extend it.
   2. You need lyrics. Use theirs. If they have none, ask, or offer to write some and show them before you run
      anything. Ask for the voice and style in a few words if they didn't say.
-  3. Call `add_vocals` with the exported file, the lyrics and the style. It takes a few minutes and costs 4 credits.
-  4. Import only the vocal file onto a new track named "<clip> (Vocals)". For a clip, use `like_clip` on the beat
-     clip, so it follows the clip's warp. For a bounce, place it at the start bar with `end_bar`. Never move, replace
-     or re-warp the beat.
-  5. Say that the vocal can be nudged or made louder or quieter with a free re-render, or edited on its own track.
+  3. Call `add_vocals` with the exported file, the lyrics, the style and `audio_format: "wav"` (lossless, so it
+     plays in Live exactly where it's placed). It takes a few minutes and costs 4 credits.
+  4. Import only the vocal alone (the `_vocals` file, not `_with_vocals`) onto a new track named "<clip> (Vocals)"
+     with `import_audio`: after a bounce, `bar` = the bounce's `start_bar` and `end_bar` = its `end_bar`; after a
+     kept clip export, `like_clip` = the beat clip, `bar` = the export's `start_bar` and `end_bar` = its `end_bar`,
+     so the vocal follows the clip's warp. Use `like_clip` only when the clip export's `seconds_in_file` starts at
+     0. Never move, replace or re-warp the beat.
+  5. Tell the user any notes in the result's summary. Say the vocal is on its own track to edit, and that the run
+     can also be re-rendered from their dashboard on audialmusic.ai.
 - Upload only the files the user names. Results land in the user's results folder; import them onto tracks with
   `import_audio` / `import_midi` when that is what they asked for.
 - Don't name or guess the models behind Audial's tools.

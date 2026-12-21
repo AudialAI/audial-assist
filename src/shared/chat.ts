@@ -12,8 +12,9 @@ export type ToolStatus = "running" | "done" | "error" | "denied" | "stopped";
 export type PermissionStatus = "pending" | "allowed" | "denied" | "expired";
 
 /** One of Audial's jobs, offered to a user without an Audial plan: the note's line ("Audial's AI Stem Splitter can do
- * this better.") and their free runs left (null: unknown). */
-export interface AudialOffer { line: string; remaining: number | null }
+ * this better."), their free runs left (null: unknown), and usesAll when the job uses all of them (a mashup, Add
+ * Vocals) instead of one. */
+export interface AudialOffer { line: string; remaining: number | null; usesAll?: boolean }
 
 export type ChatPart =
   | { kind: "text"; id: string; text: string }
