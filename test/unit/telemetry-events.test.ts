@@ -85,6 +85,13 @@ describe("the documentation", () => {
     expect(doc).toContain("AUDIAL_TELEMETRY=0");
   });
 
+  test("add-vocals quick action is listed in TELEMETRY.md", () => {
+    const doc = fs.readFileSync(path.join(__dirname, "..", "..", "TELEMETRY.md"), "utf8");
+    expect(QUICK_ACTIONS).toContain("add_vocals");
+    expect(doc).toContain("`add_vocals`");
+    expect(allowed("quick_action", { action: "add_vocals" }, ctx)).toEqual({ action: "add_vocals" });
+  });
+
   test("the window's plain-words list covers the same events and fields", () => {
     expect(USAGE_EVENTS.map((e) => e.event).sort()).toEqual(Object.keys(EVENT_FIELDS).sort());
     for (const e of USAGE_EVENTS) expect(Object.keys(e.fields).sort(), e.event).toEqual([...EVENT_FIELDS[e.event]].sort());

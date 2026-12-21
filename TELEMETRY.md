@@ -42,7 +42,7 @@ word from a list, a version number, a count, yes or no. Anything else is dropped
 | `chat_started` | A chat starts | `resumed` (true when it carries on an earlier chat) |
 | `turn_done` | The assistant finishes a reply | `duration_ms` (how long it took; absent when the app can't tell), `live_tool_calls` (how many Live tools ran), `live_tools` (how many times each ran, by the tool's name in the app, e.g. `{"transport": 1}`), `error` (whether anything failed), `changed` (whether the set changed) |
 | `undo` | You press Undo this turn | none |
-| `quick_action` | You use a quick action in the side panel | `action`: `split_stems`, `synth_preset`, `align`, `mix_check` or `export` |
+| `quick_action` | You use a quick action in the side panel | `action`: `split_stems`, `synth_preset`, `add_vocals`, `align`, `mix_check` or `export` |
 | `audial_signed_in` | You sign in to Audial from the app | none |
 | `audial_tool` | One of Audial's tools finishes (in the chat view) | `tool` (its name, e.g. `stem_split`), `result` (`ok`, `error`, `denied`, `stopped`) |
 | `align_result` | Align MIDI to audio finishes (once for each clip, in the chat view) | `method` (`onset`, `uniform`, `original`), `basis` (`map`, `identity`, `far`, `unsure`, `none`) |

@@ -8,6 +8,7 @@ export const AUDIAL_TOOL_PAGES: Record<string, string> = {
   sound2vital: "Vital Preset Generator",
   sound2serum: "Serum 2 Preset Generator",
   vox2vox: "Vocal to Vocal",
+  add_vocals: "Add Vocals",
   mashup: "Mashup Maker",
   text2vox: "Text to Vocal",
   generate_music: "Text to Music",

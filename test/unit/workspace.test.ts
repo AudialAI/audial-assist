@@ -276,3 +276,28 @@ test("the instructions have a Vocal to Vocal recipe: export the clip, ask for co
     expect(recipe).toContain("`mix.wav`");
   }
 });
+
+test("the instructions carry the vocals-over-a-beat recipe", () => {
+  const ws = openWorkspace("vocals1", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
+    expect(c).toContain("**Vocals over a beat.**");
+    const recipe = c.slice(c.indexOf("**Vocals over a beat.**"));
+    const steps = ["`export_clip_audio`", "`export_audio`", "`add_vocals`", "`like_clip`"].map((t) => recipe.indexOf(t));
+    expect(steps.every((i) => i >= 0)).toBe(true);
+    expect(recipe).toContain("`tap: post_fx`");
+    expect(recipe).toContain('"<clip> (Vocals)"');
+    expect(recipe).toContain("costs 4 credits");
+    expect(recipe).toContain("Never move, replace or re-warp the beat");
+  }
+});
+
+test("the instructions no longer say Live has nothing for vocals over a beat", () => {
+  const ws = openWorkspace("vocals2", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
+        expect(c).toContain("Live has nothing for splitting stems, changing a voice, vocals from text, music from text, mashups");
+    expect(c).toMatch(/vocals over a beat[^.]*`add_vocals`/);
+    expect(c).toContain("Add Vocals");
+  }
+});

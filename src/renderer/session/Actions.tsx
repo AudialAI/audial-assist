@@ -16,6 +16,7 @@ export const QUICK: Quick[] = [
   { id: "split_stems", label: "Split stems", audial: true, prompt: "Split the audio of the selected clip into stems with Audial and put each stem on its own new audio track." },
   { id: "synth_preset", label: "Make a synth preset", audial: true, prompt: "Make a Vital or Serum 2 preset with Audial Resynth from the selected audio clip.",
     choices: synthChoices((s) => `Make a ${s} preset with Audial Resynth from the selected audio clip, and load it in ${s} on a new MIDI track.`) },
+  { id: "add_vocals", label: "Add vocals to this clip", audial: true, prompt: "Add vocals over the selected clip with Audial Add Vocals. Ask me for the lyrics and the voice and style." },
   { id: "align", label: "Align MIDI to audio", audial: false, prompt: "Line up a MIDI clip with the recording it was made from." },
   { id: "mix_check", label: "Mix check", audial: false, prompt: "Run a mix check on bars 1–9 and suggest up to three fixes." },
   { id: "export", label: "Export", audial: false, prompt: "Export a master and stems for the whole arrangement into the exports folder." },
