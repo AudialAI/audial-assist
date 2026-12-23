@@ -8,6 +8,7 @@ export const AUDIAL_TOOL_PAGES: Record<string, string> = {
   sound2vital: "Vital Preset Generator",
   sound2serum: "Serum 2 Preset Generator",
   vox2vox: "Vocal to Vocal",
+  add_vocals: "Add Vocals",
   mashup: "Mashup Maker",
   text2vox: "Text to Vocal",
   generate_music: "Text to Music",
@@ -18,6 +19,9 @@ export const AUDIAL_TOOL_PAGES: Record<string, string> = {
   tag_audio: "music tagging",
   get_lyrics: "lyrics transcription",
 };
+
+/** The jobs that use all of an account's free runs instead of one (on a plan they cost 4 credits). */
+export const USES_ALL_FREE_RUNS: ReadonlySet<string> = new Set(["mashup", "add_vocals"]);
 
 /** "Audial's AI Stem Splitter can do this better." */
 export function audialBetter(tool: string): string {

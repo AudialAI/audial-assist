@@ -64,6 +64,15 @@ test("with free runs left the user decides; signed out or out of runs, the assis
   if (off.do === "deny") { expect(off.message).toMatch(/isn't signed in/); expect(off.tip).toBe(true); }
 });
 
+test("a mashup or Add Vocals uses all the free runs: its offer says so; other jobs use one", () => {
+  for (const tool of ["mashup", "add_vocals"]) {
+    expect(audialGate(tool, "write", freeRuns, "free", known))
+      .toEqual({ do: "offer", audial: { line: audialBetter(tool), remaining: 4, usesAll: true } });
+  }
+  const one = audialGate("vox2vox", "write", freeRuns, "free", known);
+  expect(one.do === "offer" && one.audial.usesAll).toBeFalsy();
+});
+
 test("when the app doesn't know the plan yet (starting, offline), it doesn't stand in the way", () => {
   expect(audialGate("stem_split", "write", signedOut, "free", { known: false })).toEqual({ do: "allow" });
   expect(audialGate("stem_split", "write", { signedIn: true, error: "offline" }, "free", known)).toEqual({ do: "allow" });

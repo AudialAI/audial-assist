@@ -62,6 +62,7 @@
   },
   "audial": {
     "account": "read",
+    "add_vocals": "write",
     "analyze": "write",
     "audio_features": "write",
     "generate_midi": "write",

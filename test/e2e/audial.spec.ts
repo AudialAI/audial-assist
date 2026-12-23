@@ -136,3 +136,30 @@ test("Make a synth preset asks which synth: Vital or Serum 2 (an empty chat, the
     await api.stop();
   }
 });
+
+test("the Add vocals quick action sends its prompt", async () => {
+  const home = tempHome();
+  const f = fakeBin(home);
+  const sdir = appDir(home);
+  fs.mkdirSync(sdir, { recursive: true });
+  fs.writeFileSync(path.join(sdir, "settings.json"), JSON.stringify({ agent: "claude", freedom: "free", openWithLive: false, onboarded: true, chatStyle: "chat" }));
+  const api = new FakeAudial();
+  await api.start();
+  fs.mkdirSync(path.join(home, ".audial"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".audial", "credentials.json"), JSON.stringify({ api_key: api.key, user_id: api.userId,
+    email: "maya@example.com", key_name: "k", api_base_url: api.base + "/api" }), { mode: 0o600 });
+  const live = new FakeLive(path.join(home, ".audial", "live", "session.json"));
+  await live.start();
+  const app = await launch(home, appEnv(home, f, { AUDIAL_API_BASE_URL: api.base + "/api" }));
+  try {
+    const w = await app.firstWindow();
+    const box = w.getByTestId("composer").getByRole("textbox");
+    await expect(box).toBeEnabled();
+    await w.locator(".panel").getByRole("button", { name: "Add vocals to this clip" }).click();
+    await expect(box).toHaveValue("Add vocals over the selected clip with Audial Add Vocals. Ask me for the lyrics and the voice and style.");
+  } finally {
+    await app.close();
+    await live.stop();
+    await api.stop();
+  }
+});

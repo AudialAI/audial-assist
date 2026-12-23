@@ -13,6 +13,16 @@ type Permission = Extract<ChatPart, { kind: "permission" }>;
 
 const DONE: Record<Exclude<PermissionStatus, "pending">, string> = { allowed: "Allowed", denied: "Denied", expired: "Expired" };
 const OFFER_DONE: Record<Exclude<PermissionStatus, "pending">, string> = { allowed: "Used a free run", denied: "Without Audial", expired: "Expired" };
+const ALL_DONE: Record<Exclude<PermissionStatus, "pending">, string> = { ...OFFER_DONE, allowed: "Used your free runs" };
+
+/** The offer's question and its button: one free run, or (a mashup, Add Vocals) all of them. */
+function offerWords(left: number | null, usesAll: boolean): { ask: string; run: string } {
+  const own = "the assistant does it with Live's own tools.";
+  if (!usesAll) return { ask: `Use one of your free runs on it, or ${own}`, run: `Use a free run${left !== null ? ` · ${left} left` : ""}` };
+  if (left === 1) return { ask: `It uses your last free run. Use it, or ${own}`, run: "Use your last free run" };
+  if (left === null) return { ask: `It uses all of your free runs. Use them on it, or ${own}`, run: "Use your free runs" };
+  return { ask: `It uses all ${left} of your free runs. Use them on it, or ${own}`, run: `Use all ${left} free runs` };
+}
 
 export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
   part: Permission; onAnswer: (id: string, d: ChatDecision) => void;
@@ -24,27 +34,25 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
   if (part.status !== "pending") { // answered (or expired): a slim line, like a tool line
     return (
       <div className={`perm done ${part.status}`} data-testid="permission">
-        <span className={`perm-status ${part.status}`}>{(part.audial ? OFFER_DONE : DONE)[part.status]}</span>
+        <span className={`perm-status ${part.status}`}>{(part.audial ? (part.audial.usesAll ? ALL_DONE : OFFER_DONE) : DONE)[part.status]}</span>
         <span className="perm-what">{what}</span>
         {detail && !part.audial && <span className="perm-inline">{detail}</span>}
       </div>
     );
   }
   if (part.audial) {
-    const left = part.audial.remaining;
+    const words = offerWords(part.audial.remaining, part.audial.usesAll === true);
     return (
       <div className="perm audial-offer" data-testid="audial-offer" role="group" aria-label={part.audial.line}>
         <div className="perm-head">
           <span className="perm-icon" aria-hidden><Logo size={16} /></span>
           <div className="perm-text">
             <b className="perm-what">{part.audial.line}</b>
-            <span className="perm-ask">Use one of your free runs on it, or the assistant does it with Live's own tools.</span>
+            <span className="perm-ask">{words.ask}</span>
           </div>
         </div>
         <div className="perm-actions">
-          <button className="btn-run" disabled={sent} onClick={() => answer("once")}>
-            Use a free run{left !== null ? ` · ${left} left` : ""}
-          </button>
+          <button className="btn-run" disabled={sent} onClick={() => answer("once")}>{words.run}</button>
           <button className="btn-quiet" onClick={() => void window.audial.openExternal(siteLink("/tools", "audial-offer"))}>See tools</button>
           <button className="btn-quiet" disabled={sent} onClick={() => answer("deny")}>Do it without Audial</button>
         </div>

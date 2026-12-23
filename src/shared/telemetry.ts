@@ -19,7 +19,7 @@ export interface TelemetryView {
 export interface SentEvent { at: string; event: string; distinct_id: string; properties: Record<string, unknown> }
 
 /** The quick actions, by fixed id. */
-export const QUICK_ACTIONS = ["split_stems", "synth_preset", "align", "mix_check", "export"] as const;
+export const QUICK_ACTIONS = ["split_stems", "synth_preset", "add_vocals", "align", "mix_check", "export"] as const;
 export type QuickActionId = (typeof QUICK_ACTIONS)[number];
 
 /** What an error report can be about. */
