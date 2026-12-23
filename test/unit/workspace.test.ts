@@ -291,21 +291,29 @@ test("the instructions carry the vocals-over-a-beat recipe", () => {
   }
 });
 
-test("vocals over a beat: like_clip only for an export from the file's first second; otherwise a bounce, placed at its bars", () => {
+test("vocals over a beat: like_clip only for an untransposed export from the file's first second; otherwise a bounce, placed at its bars", () => {
   const ws = openWorkspace("vocals3", "");
   for (const f of ["CLAUDE.md", "AGENTS.md"]) {
     const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
     const recipe = c.slice(c.indexOf("**Vocals over a beat.**"), c.indexOf("- Upload only the files the user names"));
-    // The clip's export says where in its file it starts: only from second 0 does the vocal share the file's timeline.
-    expect(recipe).toMatch(/`seconds_in_file`[^.]*starts at 0/);
-    expect(recipe).toMatch(/`like_clip`[^.]*only when[^.]*`seconds_in_file`/);
+    // The clip's export says where in its file it starts: only from second 0 does the vocal share the file's timeline
+    // (an MP3 reports about -0.05 s), and only an untransposed clip's file is in the key the user hears.
+    expect(recipe).toMatch(/`seconds_in_file`[^.]*starts within 0\.1 s of 0/);
+    expect(recipe).toMatch(/`pitch_coarse` is 0/);
+    expect(recipe).toMatch(/`like_clip` only when you kept the clip export/);
+    // A beat only in Session View can't be exported: the user places it in the arrangement first.
+    expect(recipe).toMatch(/only in Session View[^.]*arrangement first/);
+    // The note a kept export can raise about the clip's file length is expected, not passed on.
+    expect(recipe).toMatch(/may not line up[^.]*:[^.]*expected/);
     // Otherwise (trimmed, split, a few bars, a pickup): bounce the master over the beat's bars, and place the vocal there.
     expect(recipe).toMatch(/`export_audio`.{0,40}\(the master: leave out `tracks`/);
     expect(recipe).not.toContain("`tap: post_fx`");
     expect(recipe).toMatch(/`import_audio`[^.]*`bar`[^.]*`start_bar`[^.]*`end_bar`/);
     // The beat's bounds, and a short or looping clip bounced as long as the section the user wants.
-    expect(recipe).toContain("30 s to 6 min");
-    expect(recipe).toMatch(/short or looping clip.{0,80}`export_audio`.{0,80}at least 30 s/);
+    // The API refuses a beat of 30 s or less.
+    expect(recipe).toContain("longer than 30 s and at most 6 min");
+    expect(recipe).not.toMatch(/at least 30 s|30 s to 6 min/);
+    expect(recipe).toMatch(/short or looping clip.{0,80}`export_audio`.{0,80}longer than 30 s/);
     // Lossless results: no decode offsets when they go into Live.
     expect(recipe).toContain('`audio_format: "wav"`');
     // Only the vocal alone goes in.

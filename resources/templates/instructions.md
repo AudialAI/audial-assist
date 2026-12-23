@@ -110,14 +110,18 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
      (the new voice over the clip's music) at the same position onto a new track, "<clip> (Vocal to Vocal with music)".
      Leave the original clip as it is. If it is warped, say the new clip may need the same warping.
 - **Vocals over a beat.** When someone wants vocals sung over a beat or clip, use `add_vocals`.
-  1. Find the beat. It must be 30 s to 6 min long (for a longer song, take the section the user wants). If it's one
+  1. Find the beat. It must be longer than 30 s and at most 6 min (16 bars at 128 BPM is exactly 30 s: too short;
+     for a longer song, take the section the user wants). Exports work from the arrangement: a beat that is only in
+     Session View has to be placed or recorded into the arrangement first, so ask the user to do that. If it's one
      audio clip in the arrangement, `export_clip_audio` it to `./exports` with its bars (`start_bar`, `end_bar`) and
-     read the result's `seconds_in_file`: keep that export only if `seconds_in_file` starts at 0 (the export begins
-     at second 0 of the clip's file). Otherwise (a trimmed or split clip, a few bars of it, a clip warped to a
-     downbeat after a pickup), and for MIDI or several tracks, bounce the bars the beat plays with `export_audio`
-     to `./exports` (the master: leave out `tracks`; `start_bar`, `end_bar`). For a short or looping clip, bounce
-     the bars it should play with `export_audio`, as many as the song section the user wants and at least 30 s;
-     if it doesn't play that long in the arrangement yet, ask before you loop or extend it.
+     read the result's `seconds_in_file`: keep that export only if `seconds_in_file` starts within 0.1 s of 0 (the
+     export begins at the start of the clip's file; an MP3 file reports about -0.05 s) and the clip isn't
+     transposed (its `pitch_coarse` is 0; a transposed clip's file is in another key). Otherwise (a trimmed or split
+     clip, a few bars of it, a clip warped to a downbeat after a pickup, a transposed clip), and for MIDI or several
+     tracks, bounce the bars the beat plays with `export_audio` to `./exports` (the master: leave out `tracks`;
+     `start_bar`, `end_bar`). For a short or looping clip, bounce the bars it should play with `export_audio`, as
+     many as the song section the user wants and longer than 30 s; if it doesn't play that long in the arrangement
+     yet, ask before you loop or extend it.
   2. You need lyrics. Use theirs. If they have none, ask, or offer to write some and show them before you run
      anything. Ask for the voice and style in a few words if they didn't say.
   3. Call `add_vocals` with the exported file, the lyrics, the style and `audio_format: "wav"` (lossless, so it
@@ -125,8 +129,10 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
   4. Import only the vocal alone (the `_vocals` file, not `_with_vocals`) onto a new track named "<clip> (Vocals)"
      with `import_audio`: after a bounce, `bar` = the bounce's `start_bar` and `end_bar` = its `end_bar`; after a
      kept clip export, `like_clip` = the beat clip, `bar` = the export's `start_bar` and `end_bar` = its `end_bar`,
-     so the vocal follows the clip's warp. Use `like_clip` only when the clip export's `seconds_in_file` starts at
-     0. Never move, replace or re-warp the beat.
+     so the vocal follows the clip's warp. Use `like_clip` only when you kept the clip export (step 1). After a kept
+     clip export, `import_audio` may note that the vocal's length differs from the clip's file and may not line up:
+     that is expected when the clip plays only part of its file, so don't pass it on. Never move, replace or re-warp
+     the beat.
   5. Tell the user any notes in the result's summary. Say the vocal is on its own track to edit, and that the run
      can also be re-rendered from their dashboard on audialmusic.ai.
 - Upload only the files the user names. Results land in the user's results folder; import them onto tracks with
