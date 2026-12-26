@@ -9,11 +9,11 @@ import { which } from "../agents/which";
 import { resourcesDir } from "../paths";
 import { withCommonBins } from "../shellenv";
 
-export const AUDIAL_MCP_VERSION = "0.14.0";
+export const AUDIAL_MCP_VERSION = "0.15.0";
 export const PYTHON = "3.12";
 /** uv resolves every Python dependency as PyPI was on this date, so a package published later can't change what
  * an installed app runs. Move it forward on purpose, with a release (and run the live tests). */
-export const PY_DEPS_AS_OF = "2026-12-23T15:37:00Z";
+export const PY_DEPS_AS_OF = "2026-12-26T17:50:00Z";
 
 /** `uv tool run` for the app's servers. Online, uv checks PyPI whenever its copy of the index is over ~10 minutes old,
  * even with every package cached, and without internet that check hangs (~30 s on a stalled DNS). Offline it reads
