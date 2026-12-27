@@ -6,8 +6,9 @@ import { kindOf, type Attached } from "../shared/attach";
 import { emptyChat, isChatDecision } from "../shared/chat";
 import { fileKind } from "../shared/files";
 import { CH } from "../shared/ipc";
-import { SPEEDS, type AgentId, type AudialPending, type AudialStatus, type ChatStyle, type Settings, type Speed } from "../shared/types";
-import { detectAgent, detectAgents } from "./agents/detect";
+import { SPEEDS, viewFor, type AgentId, type AudialPending, type AudialStatus, type ChatStyle, type Settings, type Speed, type Workspace } from "../shared/types";
+import { codexRoots, prepareCodexHome, userCodexHome } from "./agents/codex";
+import { detectAgent, detectAgents, signInArgs } from "./agents/detect";
 import { installCommand, INSTALL_LINKS, setupShell } from "./agents/install";
 import { buildLaunch } from "./agents/launch";
 import { ClaudeChat } from "./chat/claude";
@@ -26,13 +27,13 @@ import { LiveConnection } from "./live/client";
 import { LiveMirror } from "./live/mirror";
 import { findLive, installSurface } from "./live/surface";
 import { bundledVersion, updateSurface } from "./live/update";
-import { hookCommand, loadManifest, mcpServers, OfflineTools, uvSettings, warmUp, wheelPath, type OfflineFlags } from "./mcp/servers";
+import { gateCommand, hookCommand, loadManifest, mcpServers, OfflineTools, uvSettings, warmUp, wheelPath, type OfflineFlags } from "./mcp/servers";
 import { AppLog } from "./applog";
 import type { ToolServer } from "./chat/adapter";
 import { APP_TOOLS, Notices, toolsFailedText } from "./notices";
 import type { CarryResult } from "./migrate";
 import { refreshOpenAppFlag, writeOpenAppFlag } from "./openapp";
-import { paths, resourcesDir } from "./paths";
+import { paths, resourcesDir, undoDir } from "./paths";
 import { reportProblem } from "./report";
 import { AgentRunner } from "./runner";
 import { peekWorkspace, recordFilePath, setIdentityAction } from "./workspace";
@@ -47,6 +48,11 @@ import { Scrollback } from "./terminal/scrollback";
 import { TerminalSession } from "./terminal/session";
 import { logUsageTo, telemetry } from "./telemetry";
 import { watchUsage, type UsageHooks } from "./telemetry/hooks";
+import { editRoots, pluginEditReply, preEditReply } from "./undo/fence";
+import { FolderSteps } from "./undo/steps";
+import { AudialRuns, resultsRoot, withResults } from "./undo/results";
+import { UndoStore } from "./undo/store";
+import { agentNotes, Undoer } from "./undo/undoer";
 
 export const APP_VERSION = typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "0.0.0";
 const FREEDOM_LABELS = { ask: "Ask before every change", free: "Change freely, ask before deleting", never: "Never ask" };
@@ -123,7 +129,8 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     if (was && !audial.signedIn && audial.error === "signed-out") notices.add("audial-signed-out", "You're signed out of Audial.");
   };
 
-  // At a chat reply's end (an Audial-only turn never reaches the turn tracker's end: it changed nothing in Live).
+  // At a chat reply's end, from the chat itself: the turn tracker's end comes only for a reply that ran a Live tool or
+  // recorded something in History (an Audial job that downloaded nothing makes no turn).
   const showTip = () => {
     const tool = tip.pending;
     tip.pending = null;
@@ -151,23 +158,104 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   const turns = new TurnTracker({ live, agent: () => runner?.agent ?? settings.agent ?? "claude",
     // A turn closed late by the next prompt (Esc) isn't marked: the producer may have edited since, and the list
     // then says it includes that reply's own changes.
-    onTurnEnded: (_t, o) => { void audialCheck(); if (!o.late) return mirror.turnEnd(); } });
+    onTurnEnded: (_t, o) => { void audialCheck(); if (!o.late) return mirror.turnEnd(); },
+    // A reply that ran no Live tool is a turn only when History has a record of its own (not an undo's).
+    recorded: (h) => undoEntries().some((e) => e.turn === h && !e.undoOf) });
   const promptIds = new PromptIds();
+
+  // Each set's undo history, in the app's folder for the set (its Live tool server writes there: AUDIAL_UNDO_DIR).
+  // History lists the open set's and undoes any one action in it; actions over 30 days old go at the start.
+  const undoStores = new Map<string, UndoStore>();
+  const undoStore = (setId: string) => {
+    let s = undoStores.get(setId);
+    if (!s) undoStores.set(setId, (s = new UndoStore(undoDir(setId))));
+    return s;
+  };
+  let sets: string[] = [];
+  try { sets = fs.readdirSync(p.agentConfig); } catch { /* no set has a folder yet */ }
+  let pruned = 0;
+  for (const id of sets) {
+    try { pruned += undoStore(id).prune(Date.now()); } catch (e) { log.step("undo history", `couldn't prune ${id}: ${(e as Error)?.message ?? e}`); }
+  }
+  if (pruned) log.step("undo history", `${pruned} actions over 30 days old removed`);
+  const undoer = (): Undoer | null => {
+    const ws = runner?.workspace;
+    if (!ws) return null;
+    const store = undoStore(ws.id);
+    // Each undo (from History or Undo this turn): the agent hears of it with its next message, and what it changed in
+    // the work folder is taken into the baseline. What it puts back in Live isn't the producer's edit, and what the
+    // producer changed before it still comes with the next message.
+    const tell = agentNotes(store, turns);
+    return new Undoer(store, live.state.connected ? live : null, (rec, undoRec) => { tell(rec); absorbRecord(undoRec.id); },
+      { running: (tool, call) => turns.callRunning(tool, call), log: (line) => log.step("undo", line),
+        liveChanging: () => mirror.hold(), liveChanged: () => mirror.keep() });
+  };
+  const undoEntries = () => undoer()?.entries() ?? [];
+  const undoChanged = () => send(CH.undoChanged, undoEntries());
+  // What the assistant's own commands and file edits change in each set's work folder (undo/steps.ts), one per set.
+  const folders = new Map<string, FolderSteps>();
+  const folderSteps = (ws: Workspace) => {
+    let f = folders.get(ws.id);
+    if (!f) {
+      f = new FolderSteps({ dir: ws.dir, store: undoStore(ws.id), baseDir: path.join(undoDir(ws.id), "baseline"),
+        log: (line) => log.step("undo", line), changed: undoChanged });
+      folders.set(ws.id, f);
+    }
+    return f;
+  };
+  // The set's recorder for this assistant's launch: Codex's commands may also write where Assist stages presets, so what
+  // they change there is recorded too (agents/codex.ts).
+  const stepsFor = (ws: Workspace, agent: AgentId) => folderSteps(ws).recordIn(agent === "codex" ? codexRoots(ws.dir, p.presetsDir) : [ws.dir]);
+  // What Audial's runs download (undo/results.ts), one recorder per set, in the folder each launch tells the Audial
+  // server to download into.
+  let resultsDir = resultsRoot(process.env, p.home);
+  const runs = new Map<string, AudialRuns>();
+  const audialRuns = (ws: Workspace) => {
+    let r = runs.get(ws.id);
+    if (!r) runs.set(ws.id, (r = new AudialRuns({ root: () => resultsDir, store: undoStore(ws.id), log: (line) => log.step("undo", line), changed: undoChanged })));
+    return r;
+  };
+  // Codex is checked, signed in and run in the app's own Codex home, never the user's (agents/codex.ts). One that
+  // can't be made up still names it: Codex then asks to sign in rather than reading the user's own setup.
+  const envFor = (agent: AgentId, env: Record<string, string>): Record<string, string> => {
+    if (agent !== "codex") return env;
+    try { prepareCodexHome(p.codexHome, userCodexHome(env, p.home)); } catch (e) { log.step("codex home", `not ready: ${(e as Error).message}`); }
+    return { ...env, CODEX_HOME: p.codexHome };
+  };
+  // A record already holds what changed at these files (Assist's own tool's, or an undo's): taken into the baseline now,
+  // so the assistant's steps record only what they change there after it.
+  const absorbRecord = (id: string) => { if (runner?.workspace) folderSteps(runner.workspace).absorbRecord(id); };
+
   const hub = await startHub(p.hubSocket, {
-    onLog: (e) => turns.onToolEvent(e),
+    onLog: (e) => {
+      turns.onToolEvent(e);
+      if (e.phase === "end" && typeof e.undo?.id === "string") absorbRecord(e.undo.id);
+      if (e.phase === "end" && (e.undo || e.undo_error)) undoChanged(); // a new record in the history
+    },
     onHook: async (agent, event, payload, launch) => {
+      if (event === "pre-edit") {
+        // The fence's gate (Claude Code's hook, OpenCode's plugin): a file edit only in the work folder of the set the
+        // running assistant was started in (an assistant the app has already replaced gets no folder, so every edit is
+        // refused).
+        const ws = runner?.workspace;
+        const roots = editRoots(launch, ws && runner ? { launchId: runner.launchId, dir: ws.dir } : null);
+        return agent === "opencode" ? pluginEditReply(payload, roots) : preEditReply(payload, roots);
+      }
       if (agent === "claude" && event === "prompt") {
         // A late hook from an agent the app already replaced takes nothing meant for the current one.
         if (!turns.isCurrentLaunch(launch)) return promptContext(live.state, null);
         // A message Claude Code read mid-reply (sent while it worked) joins the turn in progress.
         if (promptIds.midReply(payload)) return liveContextText(live.state);
+        // The terminal view's turn starts (the chat view's starts with its message); `left`: the one Esc left open.
+        const left = runner?.terminalPrompt(launch) ?? null;
         // A new prompt: if the last turn was interrupted (Esc never sends Stop), close it now, before this one starts.
-        const interrupted = await turns.endTurn(agent, {}, launch, { late: true });
+        const interrupted = await turns.endTurn(agent, {}, launch, { late: true, history: left });
         if (runner?.style === "terminal") usage?.terminalPrompt(interrupted);
         const note = turns.takeUndoNote(agent);
         return promptContext(live.state, note, await mirror.changes({ interrupted: !!interrupted }));
       }
-      const ended = await turns.endTurn(agent, payload, launch);
+      const recorded = runner?.terminalTurnEnd(launch) ?? null; // the id the turn's records carry in History
+      const ended = await turns.endTurn(agent, payload, launch, { history: recorded });
       if (runner?.style === "terminal") usage?.terminalTurnEnd(ended);
       return "";
     },
@@ -198,7 +286,7 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     terminal: () => new TerminalSession(nodePtyFactory),
     makeLaunch: async (agent, ws, resumeId, newSessionId, style) => {
       const env = await envP;
-      const info = await detectAgent(agent, env);
+      const info = await detectAgent(agent, envFor(agent, env));
       if (!info.path) throw new Error(`${agent} isn't installed`);
       cliVersions.set(agent, info.version);
       usage?.aiDetected(agent, info.version);
@@ -207,17 +295,18 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
       launchedOffline = off;
       launchedAt = Date.now();
       log.step("assistant launch", `${agent}, ${style}, ${resumeId ? "resuming its chat" : "new chat"}`);
-      return buildLaunch({ agent, agentPath: info.path, workspace: ws, freedom: settings.freedom, resumeId, newSessionId, style, speed: settings.speed,
-        servers: mcpServers(hub.path, APP_VERSION, off, uvSettings(env)), manifest, hook: hookCommand(), appSocket: hub.path, presetsDir: p.presetsDir,
-        configDir: path.join(p.agentConfig, ws.id) });
+      resultsDir = resultsRoot(env, p.home);
+      return buildLaunch({ agent, agentPath: info.path, agentVersion: info.version, workspace: ws, freedom: settings.freedom, resumeId, newSessionId, style, speed: settings.speed,
+        servers: mcpServers(hub.path, APP_VERSION, off, uvSettings(env), undoDir(ws.id), resultsDir, ws.dir), manifest, hook: hookCommand(), gate: gateCommand(), appSocket: hub.path, presetsDir: p.presetsDir,
+        configDir: path.join(p.agentConfig, ws.id), codexHome: p.codexHome });
     },
     env: () => envP,
     live,
     turns,
     agent: () => settings.agent,
-    style: () => settings.chatStyle,
-    chat: (agent, logFile) => withTip(new ChatSession({
-      agent, logFile, context: chatContextFor(agent, live, turns, mirror),
+    style: (agent) => viewFor(agent, settings.chatStyle),
+    chat: (agent, logFile, ws) => withTip(new ChatSession({
+      agent, logFile, context: chatContextFor(agent, live, turns, mirror), steps: stepsFor(ws, agent), results: audialRuns(ws),
       // A message read mid-reply gets only the [Live] line (Claude Code's from its prompt hook).
       steerContext: agent === "claude" ? undefined : () => liveContextText(live.state),
       adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION) : new OpenCodeChat(),
@@ -235,10 +324,12 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
         if (g.do !== "pass" && g.do !== "allow") log.step("audial", `${tool}: ${g.do === "offer" ? "offered a free run" : "done without Audial"}`);
         if (g.do === "deny") { if (g.tip) tip.pending = tool; return { do: "deny", message: g.message }; }
         if (g.do === "offer") return { ...g, declined: DECLINED };
-        return g;
+        return g.do === "pass" ? { do: "pass", credits: true } : g; // the usual card, saying the credits can't come back
       },
     })),
     configDir: (ws) => path.join(p.agentConfig, ws.id),
+    // The terminal view: the work folder's changes and Audial's results, one action each per turn.
+    steps: (ws, agent) => withResults(stepsFor(ws, agent), audialRuns(ws), (t) => { log.step("notice", t); notices.add("info", t); }),
   });
   // Usage data (TELEMETRY.md): nothing is sent unless the user chose to share.
   usage = watchUsage(telemetry(), { live, runner, turns, manifest, uid: () => readCredentials()?.user_id ?? null });
@@ -257,7 +348,7 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   };
 
   turns.on("chat-id", ({ agent, chatId }: { agent: AgentId; chatId: string }) => { void runner.onChatId(agent, chatId); });
-  turns.on("changed", () => send(CH.turns, turns.turns, turns.undoableId()));
+  turns.on("changed", () => send(CH.turns, turns.turns));
   notices.on("changed", (list) => send(CH.notices, list));
   live.on("state", (s) => send(CH.liveState, s));
   // Once per launch, before the first assistant starts (so a reload never lands mid-reply): bring an older Audial
@@ -304,8 +395,8 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     // Another set: the cards (and their undo) belong to the set they were made in.
     if (shownSet !== null && shownSet !== workspace.id) turns.reset();
     shownSet = workspace.id;
+    undoChanged(); // this set's history
   });
-  live.on("live-restarted", () => turns.forgetLiveTurns());
   // Once per launch, when Live is first there: bring an older Audial control surface up to this app's (in place).
 
   let wasPlaying = false;
@@ -351,7 +442,7 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   handle(CH.saveSettings, (patch: Partial<Settings>) => { settings = mergeSettings(settings, patch); saveSettings(settings); if (patch?.appearance) applyAppearance(settings.appearance); return settings; });
   handle(CH.detectAgents, async () => {
     if (installedSinceDetect) { installedSinceDetect = false; resetShellEnvCache(); envP = loginShellEnv(); }
-    const found = await detectAgents(await envP);
+    const found = await detectAgents(await envP, envFor);
     for (const a of found) if (a.path) cliVersions.set(a.id, a.version);
     return found;
   });
@@ -365,11 +456,11 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     return { started: true, command: cmd };
   });
   handle(CH.signInAgent, async (agent: AgentId) => {
-    const env = await envP;
+    const env = envFor(agent, await envP);
     const info = await detectAgent(agent, env);
     if (!info.path) throw new Error(`${agent} isn't installed`);
     // Claude Code: signing in here, in the parent of every set's workspace, also answers its one-time folder trust.
-    runSetup(info.path, agent === "opencode" ? ["auth", "login"] : [], p.root, env);
+    runSetup(info.path, signInArgs(agent), p.root, env);
   });
   handle(CH.stopTerminal, () => killSetup());
   ipcMain.on(CH.terminalInput, (_e, d: string) => (setupTerm ? setupTerm.write(d) : runner.write(d)));
@@ -412,10 +503,31 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   });
   handle(CH.audialSignOut, async () => (audial = await signOut(APP_VERSION)));
   handle(CH.audialWarmUp, async () => warmUp(await envP));
-  handle(CH.undoTurn, async () => {
-    const r = await turns.undoLatest();
+  // Undo this turn: each of the turn's actions, newest first, through the same history as History.
+  handle(CH.undoTurn, async (id: unknown) => {
+    const r = typeof id === "string" ? await turns.undoTurn(id, undoer()) : { ok: false as const, message: "That turn isn't listed any more." };
     if (r.ok) usage?.undo();
-    if (r.ok) await mirror.mark(); // what the undo put back isn't the producer's edit
+    log.step("undo", `turn ${String(id)}: ${r.ok ? "undone" : "conflicts" in r ? `${r.conflicts.length} changed since` : r.message}`);
+    undoChanged();
+    return r;
+  });
+  handle(CH.undoList, () => undoEntries());
+  handle(CH.undoAction, async (id: unknown, force: unknown) => {
+    const u = undoer();
+    if (!u || typeof id !== "string") return { ok: false, message: "That action isn't in the history any more." };
+    const r = await u.undo(id, force === true);
+    log.step("undo", `${id}${force === true ? " (anyway)" : ""}: ${r.ok ? "undone" : "conflicts" in r ? `${r.conflicts.length} changed since` : r.message}`);
+    undoChanged();
+    return r;
+  });
+  // What Assist keeps in the set instead of deleting it, so its deletes can be undone, and removing that for good.
+  handle(CH.undoKept, async () => (await undoer()?.kept()) ?? null);
+  handle(CH.undoPurgeKept, async (items: unknown) => {
+    const u = undoer();
+    if (!u || !Array.isArray(items) || !items.every((x) => !!x && typeof x === "object")) return { ok: false, message: "Nothing was removed." };
+    const r = await u.purgeKept(items);
+    log.step("undo", `remove kept for good: ${r.ok ? `${r.removed} removed${r.failed.length ? `, ${r.failed.length} stayed` : ""}` : r.message}`);
+    undoChanged();
     return r;
   });
   handle(CH.dismissNotice, (id: string) => {
@@ -423,7 +535,7 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     notices.dismiss(id);
   });
   handle(CH.getNotices, () => notices.list);
-  handle(CH.getTurns, () => ({ turns: turns.turns, undoableId: turns.undoableId() }));
+  handle(CH.getTurns, () => ({ turns: turns.turns }));
   handle(CH.startSession, async () => {
     killSetup();
     settings = { ...settings, onboarded: true };
@@ -454,7 +566,7 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     return settings;
   });
   // Before the first start the window would otherwise show a terminal for a moment: show what the user chose.
-  handle(CH.getChatStyle, () => (runner.launchId ? runner.style : settings.chatStyle));
+  handle(CH.getChatStyle, () => (runner.launchId ? runner.style : viewFor(runner.agent ?? settings.agent, settings.chatStyle)));
   handle(CH.restartAgent, () => runner.restart());
   handle(CH.reconnectTools, async () => {
     const names = failedTools();

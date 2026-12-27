@@ -2,7 +2,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "vitest";
-import { UNDO_NOTE } from "../../src/main/hub/turns";
+import type { ActionRecord } from "../../src/main/undo/store";
+import { redoNote, undoNote } from "../../src/main/undo/undoer";
 import { aboutPanel, APP_NAME, BUNDLE_ID, CLIENT_ID, LEGACY, siteLink, TAGLINE } from "../../src/shared/brand";
 
 const ROOT = path.resolve(__dirname, "..", "..");
@@ -23,7 +24,8 @@ test("the About window gives the name, the version and the tagline", () => {
 });
 
 test("what the app tells the assistant names it Audial Assist", () => {
-  expect(UNDO_NOTE.startsWith("[Audial Assist] ")).toBe(true);
+  const rec = { title: "Set tempo" } as ActionRecord;
+  for (const note of [undoNote(rec), redoNote(rec)]) expect(note.startsWith("[Audial Assist] ")).toBe(true);
 });
 
 test("links to the site carry the app's UTM tags", () => {
@@ -52,7 +54,7 @@ function files(dir: string): string[] {
   return fs.readdirSync(path.join(ROOT, dir), { withFileTypes: true }).flatMap((e) => {
     const rel = path.join(dir, e.name);
     if (e.isDirectory()) return e.name === "bin" || e.name === "python" ? [] : files(rel);
-    return /\.(ts|tsx|html|css|md|js|mjs|json)$|audial-hook$/.test(e.name) ? [rel] : [];
+    return /\.(ts|tsx|html|css|md|js|mjs|json)$|audial-(hook|gate)$/.test(e.name) ? [rel] : [];
   });
 }
 

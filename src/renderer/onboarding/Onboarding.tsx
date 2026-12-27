@@ -26,8 +26,8 @@ export const SIGN_IN_STEPS: Record<AgentId, string[]> = {
     "Your browser opens claude.ai: click **Authorize**.", "When the browser says you can close it, come back here.",
     "When asked whether you trust the folder, choose **Yes, I trust this folder**.",
     "When you see Claude Code's prompt, click **Continue**."],
-  codex: ["Choose **Sign in with ChatGPT**.", "Sign in in your browser, then come back here.",
-    "If Codex asks whether to trust this folder, answer yes.", "When you see Codex's prompt, click **Continue**."],
+  codex: ["Your browser opens ChatGPT: sign in there.", "If it doesn't open, open the link Codex shows in the terminal.",
+    "When the terminal says you're signed in, click **Continue**."],
   opencode: ["Pick your AI provider from the list (a plan sign-in, an API key, or a local model).",
     "Follow its steps; some open your browser.", "When it says you're signed in, click **Continue**."],
 };

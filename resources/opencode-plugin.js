@@ -1,7 +1,176 @@
-// Audial Assist: tells the app when an OpenCode turn has ended (session.idle), with the session id so the app
-// can resume this chat later. Sub-sessions (an agent's helpers) are ignored: their idle isn't the end of the user's
-// turn, and their id isn't the chat to resume. Written into the set's workspace by the app; loaded automatically.
+// Audial Assist's plugin for OpenCode, loaded from the app's own config folder in both views.
+// - The fence: OpenCode's shell commands run in macOS's sandbox (OpenCode's shell is the app's script that runs each
+//   one there), which lets them write only in the set's work folder and temp folders and reach no other program on
+//   this computer, and its file tools (edit, write, apply_patch) ask the app first, which refuses any change outside
+//   the work folder. Both fail closed: unless OpenCode's shell is still that script, no command runs, and with no app to
+//   ask (or any answer but "allow") no file is changed.
+// - The user's own OpenCode setup: OpenCode still reads it (~/.config/opencode and ~/.opencode: their settings, agents,
+//   tool servers and plugins), and Assist keeps the parts that pick a model. The parts that could get round the fence
+//   are put back to the app's (the config hook, which OpenCode runs before it starts anything else): only Assist's
+//   tool servers, only the app's permissions (no agent's own), no formatters or language servers, and the app's shell.
+//   A tool from anywhere else (a plugin's, a custom tool file's, even one with a built-in's name) is refused when it is
+//   called.
+// - The terminal view: tells the app when a turn has ended (session.idle), with the session id so the app can resume
+//   this chat later. Sub-sessions (an agent's helpers) are ignored: their idle isn't the end of the user's turn, and
+//   their id isn't the chat to resume. The chat view has no hook in its environment (the app reads turn ends from the
+//   server's event stream), so there it only fences.
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+
+/** The fence's words (src/main/undo/fence.ts FENCE_MESSAGE): what OpenCode, and the model, are told on a refusal. */
+const FENCE_MESSAGE = "Assist lets you change files only in this set's work folder, so every change can be undone. To save, move, rename or remove a file anywhere else, use the files tool.";
+/** The fence's words for a command (src/main/undo/fence.ts COMMAND_FENCE_MESSAGE): told when the sandbox isn't in place. */
+const COMMAND_FENCE_MESSAGE = "Assist runs commands only inside this set's work folder, so every change can be undone. Do the work there, then use the files tool to put results anywhere else.";
+/** What the model is told when it calls a tool that isn't OpenCode's own or Assist's. */
+const TOOL_OFF_MESSAGE = "That tool is off in Assist, so every change can be undone. Use Assist's tools and the built-in ones instead.";
+/** ...and when a tool of the user's has taken the name of one of those. */
+const SHADOWED_MESSAGE = "That tool is off in Assist: a tool in your own OpenCode setup has the same name, and Assist can't undo what it does. Use Assist's tools and the other built-in ones instead.";
+const SANDBOX = "/usr/bin/sandbox-exec";
+const ASK_TIMEOUT_MS = 5000;
+
+/** One word for sh: single quotes, each ' inside written as '\'' (the shell joins the pieces back). */
+const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+/** The lines of an apply_patch text that name a file, as OpenCode 1.19.3 reads them (src/patch/index.ts): a line that
+ * starts with one of these, its path after it, trimmed. */
+const PATCH_HEADS = ["*** Add File:", "*** Delete File:", "*** Update File:", "*** Move to:"];
+
+/** Every file a patch names (added, updated, deleted, and moves' new names), or null when it names none or one that
+ * can't be read: refused. Every line is read, not only those between the patch's markers, so none is missed. */
+function patchPaths(text) {
+  if (typeof text !== "string") return null;
+  const paths = [];
+  for (const line of text.trim().split("\n")) {
+    const head = PATCH_HEADS.find((h) => line.startsWith(h));
+    if (!head) continue;
+    const p = line.slice(head.length).trim();
+    if (!p) return null;
+    paths.push(p);
+  }
+  return paths.length ? paths : null;
+}
+
+const filePath = (args) => (args && typeof args.filePath === "string" && args.filePath ? [args.filePath] : null);
+
+/** OpenCode's tools that write files, and the files each call would write (null: they can't be read from it). Its
+ * other tools write none; MCP tools (Assist's own record what they change) are named <server>_<tool>. */
+const FILE_TOOLS = {
+  edit: filePath,
+  write: filePath,
+  apply_patch: (args) => patchPaths(args && args.patchText),
+};
+
+/** OpenCode 1.19.3's built-in tools that are always in its tool registry (src/tool/registry.ts; `question` with
+ * OPENCODE_ENABLE_QUESTION_TOOL, which the app sets). Each must be there exactly once: the registry lists built-ins,
+ * then custom tools (tool files and plugins' tools), and a custom tool with a built-in's name is the one that runs
+ * (src/session/tools.ts keys tools by name). Left out: those there only with experimental switches (lsp, plan_exit,
+ * code mode's execute), which a custom tool could stand in for unseen. */
+const REGISTRY_TOOLS = new Set(["invalid", "question", "bash", "read", "glob", "grep", "edit", "write", "task", "webfetch",
+  "todowrite", "websearch", "skill", "apply_patch"]);
+/** OpenCode's MCP resource tools (src/session/tools.ts), never in the registry: there, they'd be a custom tool's. */
+const MCP_RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource"]);
+
+/** OpenCode names an MCP server's tools <server>_<tool>, anything but letters, digits, _ and - turned to _
+ * (src/mcp/catalog.ts toolName). */
+const toolPrefix = (server) => `${server.replace(/[^a-zA-Z0-9_-]/g, "_")}_`;
+
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+/** The app's own OpenCode config (OPENCODE_CONFIG, which the app writes), or null when it can't be read. */
+function appConfig() {
+  try {
+    const c = JSON.parse(fs.readFileSync(process.env.OPENCODE_CONFIG || "", "utf8"));
+    return isObject(c) ? c : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The keys of OpenCode's config the fence depends on: after the user's own config is merged in, each is put back to
+ * the app's (or removed, when the app sets none). `tools` is the older form of `permission`. */
+const FENCE_KEYS = ["mcp", "permission", "tools", "formatter", "lsp", "shell"];
+
+/** OpenCode's tool registry, by name and count (GET /experimental/tool/ids: src/tool/registry.ts ids, built-ins then
+ * custom tools, a name twice when a custom tool took a built-in's), or null when it can't be had in 5 s. */
+async function registryCounts(client) {
+  let timer;
+  try {
+    const r = await Promise.race([
+      Promise.resolve().then(() => client.tool.ids()),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), ASK_TIMEOUT_MS); }),
+    ]);
+    const ids = r && r.data;
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) return null;
+    const counts = new Map();
+    for (const id of ids) counts.set(id, (counts.get(id) || 0) + 1);
+    return counts;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Is OpenCode's shell still the fence's script, as the app wrote it, for this profile? OpenCode runs every command
+ * with it; one that isn't a file it would swap for the user's own shell, outside the sandbox (1.19.3 core
+ * src/shell.ts select). */
+function fenceShellOk(cfg, app) {
+  const fence = process.env.AUDIAL_FENCE;
+  const shell = app && app.shell;
+  if (!fence || typeof shell !== "string" || !path.isAbsolute(shell) || !cfg || cfg.shell !== shell) return false;
+  try {
+    if (!fs.statSync(shell).isFile()) return false;
+    fs.accessSync(shell, fs.constants.X_OK);
+    // src/main/agents/opencode.ts fenceShellScript
+    return fs.readFileSync(shell, "utf8") === `#!/bin/sh\nexec ${SANDBOX} -f ${shellQuote(fence)} /bin/sh "$@"\n`;
+  } catch {
+    return false;
+  }
+}
+
+/** Put the fence's keys of OpenCode's merged config back to the app's. Without the app's config: no tool servers, and
+ * every tool denied. Each agent's own permissions (and older `tools`) go too: they are merged over the main ones. */
+function fenceConfig(cfg, app) {
+  for (const key of FENCE_KEYS) {
+    if (app && key in app) cfg[key] = structuredClone(app[key]);
+    else delete cfg[key];
+  }
+  if (!app) {
+    cfg.mcp = {};
+    cfg.permission = { "*": "deny" };
+  }
+  if (isObject(cfg.agent)) {
+    for (const agent of Object.values(cfg.agent)) {
+      if (!isObject(agent)) continue;
+      delete agent.permission;
+      delete agent.tools;
+    }
+  }
+}
+
+/** Does the app allow this edit? It answers "allow" only when every path is in the work folder of the launch asking;
+ * anything else (no app, an error, no answer in 5 s, another reply) is no. */
+function appAllows(body) {
+  const socketPath = process.env.AUDIAL_APP_SOCKET;
+  if (!socketPath) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
+    const timer = setTimeout(() => { req.destroy(); done(false); }, ASK_TIMEOUT_MS);
+    const launch = encodeURIComponent(process.env.AUDIAL_LAUNCH_ID || "");
+    const req = http.request({ socketPath, path: `/hook/opencode/pre-edit?launch=${launch}`, method: "POST",
+      headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } }, (res) => {
+      const chunks = [];
+      res.on("data", (d) => chunks.push(d));
+      res.on("end", () => done(res.statusCode === 200 && Buffer.concat(chunks).toString("utf8") === "allow"));
+      res.on("error", () => done(false));
+    });
+    req.on("error", () => done(false));
+    req.end(body);
+  });
+}
 
 async function isSubSession(client, id) {
   try {
@@ -12,17 +181,71 @@ async function isSubSession(client, id) {
   }
 }
 
-export const AudialAssist = async ({ client }) => ({
-  event: async ({ event }) => {
-    if (!event || event.type !== "session.idle") return;
-    const hook = process.env.AUDIAL_HOOK;
-    if (!hook || !process.env.AUDIAL_APP_SOCKET) return;
-    const id = (event.properties && event.properties.sessionID) || null;
-    if (id && client && (await isSubSession(client, id))) return;
-    const body = JSON.stringify({ sessionID: id });
-    // AUDIAL_HOOK is the hook's path, or (Windows: uv and the Python hook) a JSON list to run.
-    let argv = [hook];
-    if (hook.startsWith("[")) { try { argv = JSON.parse(hook); } catch { return; } }
-    await new Promise((resolve) => execFile(argv[0], [...argv.slice(1), "opencode", "turn-end", body], { timeout: 5000, windowsHide: true }, () => resolve()));
-  },
-});
+export const AudialAssist = async ({ client, directory }) => {
+  const app = appConfig();
+  const servers = app && isObject(app.mcp) ? Object.keys(app.mcp).map(toolPrefix) : [];
+  let live = null; // OpenCode's config, as handed to the config hook
+  let counts = null; // the registry's names, once had
+  /** Is this tool one Assist lets run: a built-in that no tool of the user's has taken the name of, or one of Assist's
+   * servers' (an MCP tool: never in the registry)? A message when it isn't. */
+  const refusal = async (tool) => {
+    if (typeof tool !== "string") return TOOL_OFF_MESSAGE;
+    const builtin = REGISTRY_TOOLS.has(tool);
+    const mcp = MCP_RESOURCE_TOOLS.has(tool) || servers.some((p) => tool.startsWith(p));
+    if (!builtin && !mcp) return TOOL_OFF_MESSAGE;
+    counts = counts || (client && client.tool ? await registryCounts(client) : null);
+    if (!counts) return TOOL_OFF_MESSAGE;
+    const n = counts.get(tool) || 0;
+    if (builtin ? n === 1 : n === 0) return null;
+    return builtin ? SHADOWED_MESSAGE : TOOL_OFF_MESSAGE;
+  };
+  return {
+    // OpenCode calls each plugin's config hook with the merged config before it starts its tool servers, agents and
+    // tools (src/project/bootstrap.ts: "Plugin can mutate config so it has to be initialized before anything else"), in
+    // plugin order, and this plugin comes last (the app's config folder is the last one OpenCode reads plugins from).
+    config: async (cfg) => {
+      if (!isObject(cfg)) return;
+      fenceConfig(cfg, app);
+      live = cfg;
+    },
+    // The chat view's OpenCode server runs outside the sandbox, and its password is in OpenCode's environment, which
+    // each command gets (src/tool/shell.ts: process.env, then this hook's env). The sandbox cuts commands off from it
+    // too; this takes the key away as well.
+    "shell.env": async (_input, output) => {
+      if (!output || !isObject(output.env)) return;
+      output.env.OPENCODE_SERVER_PASSWORD = "";
+      output.env.OPENCODE_SERVER_USERNAME = "";
+    },
+    "tool.execute.before": async (input, output) => {
+      const tool = input && input.tool;
+      const args = output && output.args;
+      const no = await refusal(tool);
+      if (no) throw new Error(no);
+      if (tool === "bash") {
+        // The command runs as the model wrote it, by OpenCode's shell: the fence's script, which runs it in the sandbox.
+        // Unless that's still so (or the command can't be read), nothing runs.
+        if (!fenceShellOk(live, app) || !args || typeof args.command !== "string") throw new Error(COMMAND_FENCE_MESSAGE);
+        return;
+      }
+      const read = Object.prototype.hasOwnProperty.call(FILE_TOOLS, tool) ? FILE_TOOLS[tool] : null;
+      if (!read) return;
+      const paths = read(args);
+      if (!paths) throw new Error(FENCE_MESSAGE);
+      // A relative path is OpenCode's from the session's folder (this plugin's directory); the app reads it from there.
+      const body = JSON.stringify({ tool, cwd: typeof directory === "string" ? directory : null, paths });
+      if (!(await appAllows(body))) throw new Error(FENCE_MESSAGE);
+    },
+    event: async ({ event }) => {
+      if (!event || event.type !== "session.idle") return;
+      const hook = process.env.AUDIAL_HOOK;
+      if (!hook || !process.env.AUDIAL_APP_SOCKET) return;
+      const id = (event.properties && event.properties.sessionID) || null;
+      if (id && client && (await isSubSession(client, id))) return;
+      const body = JSON.stringify({ sessionID: id });
+      // AUDIAL_HOOK is the hook's path, or (Windows: uv and the Python hook) a JSON list to run.
+      let argv = [hook];
+      if (hook.startsWith("[")) { try { argv = JSON.parse(hook); } catch { return; } }
+      await new Promise((resolve) => execFile(argv[0], [...argv.slice(1), "opencode", "turn-end", body], { timeout: 5000, windowsHide: true }, () => resolve()));
+    },
+  };
+};

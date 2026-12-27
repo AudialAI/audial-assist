@@ -90,7 +90,7 @@ def _afconvert(p: Path, mono: bool) -> tuple[np.ndarray, int, str] | None:
             if _is_mp4(p) and p.suffix.lower() not in AFCONVERT_TYPES:  # afconvert goes by the name: give it .m4a
                 src = Path(d) / "source.m4a"
                 src.symlink_to(p.resolve())
-            r = subprocess.run([exe, "-f", "WAVE", "-d", "LEF32", str(src), str(out)], capture_output=True, timeout=600)
+            r = subprocess.run([exe, "-f", "WAVE", "-d", "LEF32", str(src), str(out)], capture_output=True, timeout=600)  # undo: temp
             if r.returncode != 0 or not out.is_file():
                 return None
             return _read_sf(out, mono)

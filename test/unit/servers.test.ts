@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { AUDIAL_MCP_VERSION, OfflineTools, PY_DEPS_AS_OF, loadManifest, mcpServers, toolsCached, uvSettings, wheelPath } from "../../src/main/mcp/servers";
-import { resourcesDir } from "../../src/main/paths";
+import { AUDIAL_MCP_VERSION, OfflineTools, PY_DEPS_AS_OF, loadManifest, mcpServers, protectedPaths, toolsCached, uvSettings, wheelPath } from "../../src/main/mcp/servers";
+import { approvalFor } from "../../src/main/agents/permissions";
+import { installDir, layout, paths, resourcesDir, undoDir } from "../../src/main/paths";
 import { script, SYS_PATH, tmpdir } from "./helpers";
 
 afterEach(() => { delete process.env.AUDIAL_UV; });
@@ -29,9 +30,116 @@ test("mcpServers runs the bundled wheel and pins audial-mcp", () => {
   expect(path.dirname(wheelPath())).toBe(path.join(resourcesDir(), "python"));
 });
 
-test("manifest has all 59 audial-live tools with their kinds, and the audial tools", () => {
+test("the Live tool server keeps its undo history in the set's folder", () => {
+  process.env.AUDIAL_UV = "/opt/uv";
+  const s = mcpServers("/tmp/h.sock", "0.1.0", { live: false, audial: false }, { UV_CACHE_DIR: "/c" }, "/app/agents/abc123/undo");
+  expect(s.live.env).toEqual({ AUDIAL_APP_SOCKET: "/tmp/h.sock", AUDIAL_UNDO_DIR: "/app/agents/abc123/undo",
+    AUDIAL_PROTECT: expect.any(String), UV_CACHE_DIR: "/c" });
+  expect(s.audial.env).not.toHaveProperty("AUDIAL_UNDO_DIR");
+});
+
+test("the Live tool server is told the set's work folder, where an unsaved set's imported samples go", () => {
+  process.env.AUDIAL_UV = "/opt/uv";
+  const work = "/Users/ana/Music/Audial Assist/Sessions/Untitled";
+  const s = mcpServers("/tmp/h.sock", "0.1.0", { live: false, audial: false }, {}, "/app/agents/abc123/undo", "/res", work);
+  expect(s.live.env.AUDIAL_WORK_DIR).toBe(work);
+  expect(s.audial.env).not.toHaveProperty("AUDIAL_WORK_DIR");
+  expect(mcpServers("/tmp/h.sock", "0.1.0").live.env).not.toHaveProperty("AUDIAL_WORK_DIR"); // none given: none said
+});
+
+test("the files tool is told Assist's own folders, which it won't touch: the app's data and ~/.audial", () => {
+  process.env.AUDIAL_UV = "/opt/uv";
+  const s = mcpServers("/tmp/h.sock", "0.1.0", { live: false, audial: false }, {}, undoDir("abc123"));
+  const protect = JSON.parse(s.live.env.AUDIAL_PROTECT) as string[];
+  const p = paths();
+  // The undo history, the Codex home (its rules and config.toml) and the agents' configs are all in the app's data.
+  for (const own of [undoDir("abc123"), p.codexHome, path.join(p.agentConfig, "abc123"), p.settingsFile]) {
+    expect(protect.some((d) => own.startsWith(d + path.sep))).toBe(true);
+  }
+  // ~/.audial: the Audial sign-in and Live's session token; the logs, outside the app's data on macOS.
+  for (const own of [p.audialCredentials, p.liveSession, path.join(p.logs, "main.log")]) {
+    expect(protect.some((d) => own.startsWith(d + path.sep))).toBe(true);
+  }
+  // The app's own code: a save over the gate or the hook would turn the edit fence off.
+  for (const f of ["hooks/audial-gate", "hooks/audial_hook.py", "opencode-plugin.js", "tools.json"]) {
+    expect(protect.some((d) => path.join(resourcesDir(), f).startsWith(d + path.sep))).toBe(true);
+  }
+  expect(protect).toEqual(protectedPaths({ paths: p, platform: process.platform, env: { ...process.env }, resources: resourcesDir(), install: null }));
+  expect(protect.every((d) => path.isAbsolute(d))).toBe(true);
+  expect(s.audial.env).not.toHaveProperty("AUDIAL_PROTECT");
+});
+
+test("macOS: the files tool won't touch the app, uv's folders, the assistants' settings or what runs at login", () => {
+  const p = layout({ home: "/Users/ana", platform: "darwin", env: {}, tmp: "/t", root: "/Users/ana/Music/Audial Assist" });
+  const res = "/Applications/Audial Assist.app/Contents/Resources";
+  expect(protectedPaths({ paths: p, platform: "darwin", env: {}, resources: res, install: "/Applications/Audial Assist.app" })).toEqual([
+    "/Users/ana/Library/Application Support/Audial Assist", "/Users/ana/Library/Logs/Audial Assist", "/Users/ana/.audial",
+    res, "/Applications/Audial Assist.app",
+    "/Users/ana/.cache/uv", "/Users/ana/.local/share/uv", "/Users/ana/.config/uv",
+    "/Users/ana/.claude", "/Users/ana/.claude.json", "/Users/ana/.codex", "/Users/ana/.opencode", "/Users/ana/.config/opencode",
+    "/Users/ana/Library/Application Support/Claude", // Claude Desktop: its config names the tool servers it starts
+    "/Users/ana/Library/LaunchAgents",
+    "/Users/ana/Music/Ableton/User Library/Remote Scripts", // every control surface there loads with Live
+    // what a shell runs in every terminal it opens
+    "/Users/ana/.zshrc", "/Users/ana/.zprofile", "/Users/ana/.zshenv", "/Users/ana/.zlogin", "/Users/ana/.bash_profile",
+    "/Users/ana/.bashrc", "/Users/ana/.profile",
+  ]);
+  // uv's and OpenCode's folders move with their variables; a relative one is left out (the tool would refuse the list).
+  const moved = protectedPaths({ paths: p, platform: "darwin", resources: res, install: null,
+    env: { UV_CACHE_DIR: "/big/uv", UV_PYTHON_INSTALL_DIR: "/py", XDG_CONFIG_HOME: "/cfg", XDG_DATA_HOME: "rel" } });
+  for (const d of ["/big/uv", "/py", "/cfg/uv", "/cfg/opencode", "/Users/ana/.config/opencode"]) expect(moved).toContain(d);
+  expect(moved.every((d) => path.posix.isAbsolute(d))).toBe(true);
+  // zsh's files move with ZDOTDIR (the home folder's are still kept: bash and sh read them).
+  const zdot = protectedPaths({ paths: p, platform: "darwin", resources: res, install: null, env: { ZDOTDIR: "/Users/ana/.config/zsh" } });
+  for (const f of [".zshrc", ".zprofile", ".zshenv", ".zlogin"]) expect(zdot).toContain(`/Users/ana/.config/zsh/${f}`);
+  expect(zdot).toContain("/Users/ana/.profile");
+  expect(protectedPaths({ paths: p, platform: "darwin", resources: res, install: null, env: { ZDOTDIR: "zsh" } }).some((d) => d.includes("zsh/"))).toBe(false);
+});
+
+test("Live's control surfaces are protected where its Library.cfg puts the User Library, and in the default one", () => {
+  const home = tmpdir("afl-ul ");
+  const prefs = path.join(home, "Library", "Preferences", "Ableton", "Live 12.1.5");
+  fs.mkdirSync(prefs, { recursive: true });
+  fs.writeFileSync(path.join(prefs, "Library.cfg"),
+    '<Ableton><UserLibrary><ProjectLocation Value="/Volumes/Big/Live" /><ProjectName Value="My Library" /></UserLibrary></Ableton>');
+  const p = layout({ home, platform: "darwin", env: {}, tmp: "/t", root: path.join(home, "Music", "Audial Assist") });
+  const list = protectedPaths({ paths: p, platform: "darwin", env: {}, resources: "/r", install: null });
+  expect(list).toContain("/Volumes/Big/Live/My Library/Remote Scripts");
+  expect(list).toContain(path.join(home, "Music", "Ableton", "User Library", "Remote Scripts"));
+  expect(list).not.toContain("/Volumes/Big/Live/My Library/Presets"); // where Assist stages presets stays open
+});
+
+test("Windows: the install folder, uv's folders in AppData, and the Startup folder", () => {
+  const W = path.win32;
+  const home = "C:\\Users\\Ana";
+  const env = { APPDATA: W.join(home, "AppData", "Roaming"), LOCALAPPDATA: W.join(home, "AppData", "Local") };
+  const p = layout({ home, platform: "win32", env, tmp: W.join(home, "AppData", "Local", "Temp"), root: W.join(home, "Music", "Audial Assist") });
+  const install = W.join(home, "AppData", "Local", "Programs", "Audial Assist");
+  const list = protectedPaths({ paths: p, platform: "win32", env, resources: W.join(install, "resources"), install });
+  for (const d of [W.join(home, "AppData", "Roaming", "Audial Assist"), W.join(home, ".audial"), install, W.join(install, "resources"),
+    W.join(home, "AppData", "Local", "uv"), W.join(home, "AppData", "Roaming", "uv"), W.join(home, ".claude"), W.join(home, ".claude.json"),
+    W.join(home, ".codex"), W.join(home, ".config", "opencode"),
+    W.join(home, "AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"),
+    W.join(home, "AppData", "Roaming", "Claude"), W.join(home, "Documents", "Ableton", "User Library", "Remote Scripts"),
+    W.join(home, ".bashrc"), W.join(home, ".bash_profile")]) expect(list).toContain(d);
+});
+
+test("the install folder is the .app bundle on macOS and the install folder on Windows; none from the repo", () => {
+  expect(installDir({ resourcesPath: "/Applications/Audial Assist.app/Contents/Resources", dirname: "/Applications/Audial Assist.app/Contents/Resources/app.asar/out/main",
+    execPath: "/Applications/Audial Assist.app/Contents/MacOS/Audial Assist", platform: "darwin" })).toBe("/Applications/Audial Assist.app");
+  const dir = "C:\\Users\\Ana\\AppData\\Local\\Programs\\Audial Assist";
+  expect(installDir({ resourcesPath: `${dir}\\resources`, dirname: `${dir}\\resources\\app.asar\\out\\main`, execPath: `${dir}\\Audial Assist.exe`,
+    platform: "win32" })).toBe(dir);
+  expect(installDir({ resourcesPath: undefined, dirname: "/repo/out/main", execPath: "/repo/node_modules/electron/dist/Electron", platform: "darwin" })).toBeNull();
+  expect(installDir()).toBeNull(); // the tests run from the repo
+});
+
+test("manifest has all 60 audial-live tools with their kinds, and the audial tools", () => {
   const m = loadManifest();
-  expect(Object.keys(m.live)).toHaveLength(59);
+  expect(Object.keys(m.live)).toHaveLength(60);
+  // It removes files, and save replaces one: asked about like the other deletes under "Change freely, ask before deleting".
+  expect(m.live.files).toBe("destructive");
+  expect(approvalFor(m.live.files, "free")).toBe("ask");
   expect(m.live.get_set).toBe("read");
   expect(m.live.align_midi_to_audio).toBe("write");
   expect(m.live.live_context).toBe("read");

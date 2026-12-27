@@ -1,4 +1,5 @@
 """Fast whole-set and per-object reads, and track / clip structure ops for the Audial Remote Script."""
+from . import ops_keep
 from .dispatch import NOT_YET, OpError, Pending
 from .lom import (
     _index,
@@ -13,6 +14,7 @@ from .lom import (
     props,
     set_param,
     touch,
+    touch_all,
 )
 from .ops_turns import turn_open
 
@@ -154,6 +156,8 @@ def _song_info(ctx):
 def _track_row(ctx, t, i, index_of, inc):
     reg = ctx.reg
     d = {"i": i, "ref": reg.ref(t), "name": _safe_name(t), "kind": _kind(t)}
+    if ops_keep.is_kept(t) is not None:
+        d["kept"] = True  # deleted by Assist, kept muted so it can be undone (ops_keep)
     try:
         if t.is_grouped:
             d["group"] = index_of.get(reg.ref(t.group_track))
@@ -308,6 +312,8 @@ def op_track_info(ctx, a):
     inc = set(a.get("include") or ["clips", "devices", "mixer", "routing"])
     reg = ctx.reg
     d = {"ref": reg.ref(t), "name": _safe_name(t), "kind": _kind(t), "index": _track_index(song, t)}
+    if ops_keep.is_kept(t) is not None:
+        d["kept"] = True
     d.update(props(t, ("mute", "solo", "arm", "can_be_armed", "is_foldable", "fold_state", "is_grouped", "is_visible",
                        "has_audio_input", "has_midi_input", "is_frozen", "can_be_frozen", "playing_slot_index",
                        "fired_slot_index", "back_to_arranger", "muted_via_solo", "implicit_arm"), reg))
@@ -489,8 +495,13 @@ def _name_color(t, name, color):
 
 
 def op_track_delete(ctx, a):
+    """Delete a track (a group: with its tracks). While Assist records an action, one that was there before it is
+    kept instead, muted and marked, so the action's undo can bring it back (ops_keep)."""
     song = ctx.song
     t = find_track(ctx, a.get("track"))
+    act = ops_keep.recording(ctx)
+    if act is not None and ops_keep.was_there(act, t) and t != song.master_track:  # a return track too
+        return ops_keep.keep_track(ctx, act, t)
     ref = ctx.reg.ref(t)
     rts = list(song.return_tracks)
     if t in rts:
@@ -774,11 +785,13 @@ def op_clip_create(ctx, a):
         if slot.has_clip:
             if not a.get("replace"):
                 raise OpError("BAD_ARGS", "slot %s already has a clip (pass replace=true)" % a["slot"])
+            ops_keep.check_clip(ctx, slot.clip)
             slot.delete_clip()
         slot.create_clip(length)
         clip = slot.clip
     else:
         start = float(a.get("start", 0.0))
+        ops_keep.check_span(ctx, t, start, start + length)  # Live trims or removes what the new clip covers
         if hasattr(t, "create_midi_clip"):
             clip = t.create_midi_clip(start, length)
             if clip is None:
@@ -803,6 +816,7 @@ def op_clip_create(ctx, a):
 
 def op_clip_delete(ctx, a):
     c = _clip(ctx, a.get("clip"))
+    ops_keep.check_clip(ctx, c)  # while Assist records: only what its undo can rebuild exactly
     if getattr(c, "is_arrangement_clip", False):
         track = c.canonical_parent if hasattr(c, "canonical_parent") else find_track(ctx, a["clip"]["track"])
         track.delete_clip(c)
@@ -823,6 +837,7 @@ def op_clip_duplicate(ctx, a):
         else:
             tt = c.canonical_parent.canonical_parent
         beat = float(to["arrangement"])
+        ops_keep.check_span(ctx, tt, beat, beat + c.length, but=c)  # Live trims or removes what it lands on
         tt.duplicate_clip_to_arrangement(c, beat)
         hits = [x for x in tt.arrangement_clips if abs(x.start_time - beat) < 1e-6]
         return _clip_info(ctx, hits[-1]) if hits else None
@@ -832,6 +847,8 @@ def op_clip_duplicate(ctx, a):
         src_slot = c.canonical_parent
         tt = find_track(ctx, to["track"]) if "track" in to else src_slot.canonical_parent
         dst = _index(tt.clip_slots, int(to["slot"]), "clip slot")
+        if dst.has_clip:
+            ops_keep.check_clip(ctx, dst.clip)  # it replaces the clip there
         src_slot.duplicate_clip_to(dst)
         return _clip_info(ctx, dst.clip)
     raise OpError("BAD_ARGS", "to needs slot or arrangement")
@@ -916,6 +933,9 @@ def _device_parent(ctx, dev):
 
 def op_device_delete(ctx, a):
     dev = device_of(ctx, a.get("device"))
+    act = ops_keep.recording(ctx)
+    if act is not None and ops_keep.keep_device(ctx, act, dev):  # kept switched off, so its undo can bring it back
+        return None
     parent = _device_parent(ctx, dev)
     idx = [i for i, d in enumerate(parent.devices) if d == dev][0]
     parent.delete_device(idx)
@@ -1032,6 +1052,12 @@ def op_arrangement_time(ctx, a):
     if crossing:
         raise OpError("BAD_ARGS", "%d clip(s) cross an edit point; Live's API can't split clips, so pick edit points "
                       "between clips (or split them in Live first)" % len(crossing), data={"clips": crossing[:25]})
+    touch_all(ctx)  # it moves clips on every track
+    if action == "delete":
+        for t in _arr_tracks(song):
+            for c in list(t.arrangement_clips):
+                if c.start_time >= start - _EPS and c.end_time <= end + _EPS:
+                    ops_keep.check_clip(ctx, c)
 
     def run():
         moves, copies, deleted = [], [], 0
@@ -1071,6 +1097,7 @@ def op_clip_move(ctx, a):
     to = float(a.get("to", 0.0))
     if to < 0:
         raise OpError("BAD_ARGS", "to must be >= 0")
+    ops_keep.check_span(ctx, dest, to, to + (c.end_time - c.start_time), but=c)
 
     def run():
         if dest is t:
@@ -1081,6 +1108,93 @@ def op_clip_move(ctx, a):
 
     new = _undo_step(ctx, run)
     return _clip_info(ctx, new) if new is not None else None
+
+
+def _cue_at(song, time):
+    hits = [q for q in song.cue_points if abs(float(q.time) - time) < _EPS]
+    return hits[0] if hits else None
+
+
+def _cue_time(a, key="time"):
+    t = a.get(key)
+    if isinstance(t, bool) or not isinstance(t, (int, float)) or not 0 <= t < float("inf"):
+        raise OpError("BAD_ARGS", "%s must be a number of beats, 0 or more" % key)
+    return float(t)
+
+
+def _back_to(a):
+    return None if a.get("back_to") is None else _cue_time(a, "back_to")
+
+
+def _at_playhead(ctx, time, back_to, fn, does):
+    """Live adds or removes a locator where the playhead is, so the playhead goes to beat `time` (Live moves it on its
+    next tick), fn runs there, and the playhead goes back to beat `back_to` (where it is now when None): also when fn
+    fails or the playhead never gets there. A caller adding several locators passes where the playhead was before
+    the first, so a move Live hasn't made yet is never taken for where it was."""
+    song = ctx.song
+    if song.is_playing:
+        raise OpError("BAD_ARGS", "Live is playing: stop it first (Live %s a locator where the playhead is)" % does)
+    touch(ctx, song)  # locators are the song's
+    was = song.current_song_time if back_to is None else back_to
+    song.current_song_time = time
+
+    def back():
+        song.current_song_time = was
+
+    def check(deadline):
+        if abs(float(song.current_song_time) - time) > _EPS:
+            return NOT_YET
+        try:
+            return fn()
+        finally:
+            back()
+    return Pending(check, timeout_s=2.0, hint="Live didn't move the playhead to beat %g" % time, on_timeout=back)
+
+
+def op_cue_add(ctx, a):
+    """A locator named `name` at beat `time`. One already at that time is left as it is: the reply is that one, with
+    added false. Live must be stopped. back_to: the beat the playhead goes back to after (default: where it is)."""
+    song = ctx.song
+    time, name, back_to = _cue_time(a), a.get("name"), _back_to(a)
+
+    def reply(q, added):
+        return {"added": added, "name": _safe_name(q), "time": float(q.time)}
+
+    def add():
+        there = _cue_at(song, time)
+        if there is not None:  # made meanwhile: Live's toggle would remove it
+            return reply(there, False)
+        song.set_or_delete_cue()
+        q = _cue_at(song, time)
+        if q is None:
+            raise OpError("LIVE_ERROR", "Live didn't add a locator at beat %g" % time)
+        if name is not None:
+            q.name = str(name)
+        return reply(q, True)
+    there = _cue_at(song, time)
+    if there is not None:
+        ops_keep.changes_nothing(ctx)
+        return reply(there, False)
+    return _at_playhead(ctx, time, back_to, add, "adds")
+
+
+def op_cue_delete(ctx, a):
+    """Remove the locator at beat `time` (deleted false when there is none). Live must be stopped. back_to: as for
+    cue.add."""
+    song = ctx.song
+    time, back_to = _cue_time(a), _back_to(a)
+
+    def remove():
+        if _cue_at(song, time) is None:
+            return {"deleted": False}
+        song.set_or_delete_cue()
+        if _cue_at(song, time) is not None:
+            raise OpError("LIVE_ERROR", "Live didn't remove the locator at beat %g" % time)
+        return {"deleted": True}
+    if _cue_at(song, time) is None:
+        ops_keep.changes_nothing(ctx)
+        return {"deleted": False}
+    return _at_playhead(ctx, time, back_to, remove, "removes")
 
 
 OPS = {
@@ -1101,5 +1215,7 @@ OPS = {
     "clip.set": op_clip_set,
     "clip.move": op_clip_move,
     "arrangement.time": op_arrangement_time,
+    "cue.add": op_cue_add,
+    "cue.delete": op_cue_delete,
     "device.info": op_device_info,
 }

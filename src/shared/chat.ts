@@ -20,7 +20,7 @@ export type ChatPart =
   | { kind: "text"; id: string; text: string }
   | { kind: "thinking"; id: string; text: string }
   | { kind: "tool"; id: string; name: string; title: string; detail: string; status: ToolStatus; output: string }
-  | { kind: "permission"; id: string; title: string; detail: string; status: PermissionStatus; canAlways: boolean; audial?: AudialOffer }
+  | { kind: "permission"; id: string; title: string; detail: string; status: PermissionStatus; canAlways: boolean; audial?: AudialOffer; credits?: boolean }
   | { kind: "error"; id: string; text: string }
   | { kind: "stopped"; id: string };
 
@@ -50,7 +50,8 @@ export type ChatEvent =
   | { type: "tool"; id: string; name?: string; title?: string; detail?: string; status?: ToolStatus; output?: string }
   // tool: the assistant's own name for it (mcp__audial__stem_split, audial/stem_split, audial_stem_split), for the app's
   // own decisions (main/audial/gate.ts). audial: the card offers one of Audial's jobs to a user without a plan.
-  | { type: "permission"; id: string; title: string; detail: string; canAlways: boolean; tool?: string; toolId?: string; audial?: AudialOffer }
+  // credits: the card is for one of Audial's jobs, which uses credits Undo can't give back.
+  | { type: "permission"; id: string; title: string; detail: string; canAlways: boolean; tool?: string; toolId?: string; audial?: AudialOffer; credits?: boolean }
   | { type: "permission-done"; id: string; status: "allowed" | "denied" | "expired" }
   | { type: "error"; text: string }
   | { type: "turn-end"; stopped: boolean }
@@ -147,7 +148,7 @@ export function applyChatEvent(s: ChatState, e: ChatEvent): ChatState {
     case "permission":
       return editAssistant(s, (parts) => parts.some((p) => p.id === e.id) ? parts
         : [...parts, { kind: "permission", id: e.id, title: e.title, detail: e.detail, status: "pending", canAlways: e.canAlways,
-          ...(e.audial ? { audial: e.audial } : {}) }]);
+          ...(e.audial ? { audial: e.audial } : {}), ...(e.credits ? { credits: true } : {}) }]);
     case "permission-done": {
       const last = s.items[s.items.length - 1];
       const open = last && last.role === "assistant"

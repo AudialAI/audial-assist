@@ -12,6 +12,8 @@ from pathlib import Path
 
 import mido
 
+from audial_live import undo_store
+
 GM_DRUM_CHANNEL = 9
 
 
@@ -160,6 +162,7 @@ def write_midi(path: str | Path, tracks: list[MidiTrack], bpm: float, time_signa
         tr.append(mido.MetaMessage("end_of_track", time=0))
         mf.tracks.append(tr)
     path = Path(path)
+    undo_store.keep_before_write(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     mf.save(str(path))
     return path

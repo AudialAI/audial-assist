@@ -15,10 +15,21 @@ _note_ids = itertools.count(1)
 
 class LiveObj(object):
     __module__ = "Live.Base"
+    # Like Live, each object knows its canonical_parent: what an attribute in _KIDS (a list) or _KID (one object)
+    # holds gets this object as its parent when it is assigned or added.
+    _KIDS = ()
+    _KID = ()
 
     def __init__(self):
         self._live_ptr = next(_ptr)
         self.deleted = False
+
+    def __setattr__(self, name, value):
+        if name in self._KIDS and isinstance(value, list):
+            value = Kids(self, value)
+        elif name in self._KID and isinstance(value, LiveObj):
+            value.canonical_parent = self
+        object.__setattr__(self, name, value)
 
     def __eq__(self, other):
         return isinstance(other, LiveObj) and other._live_ptr == self._live_ptr
@@ -29,6 +40,32 @@ class LiveObj(object):
 
 class Vector(list):
     """Live returns read-only vectors; a list subclass is close enough."""
+
+
+class Kids(Vector):
+    """A vector whose items have `owner` as their canonical_parent, however they are added."""
+
+    def __init__(self, owner, items=()):
+        Vector.__init__(self)
+        self._owner = owner
+        self.extend(items)
+
+    def _own(self, x):
+        if isinstance(x, LiveObj):
+            x.canonical_parent = self._owner
+        return x
+
+    def append(self, x):
+        Vector.append(self, self._own(x))
+
+    def insert(self, i, x):
+        Vector.insert(self, i, self._own(x))
+
+    def extend(self, xs):
+        Vector.extend(self, [self._own(x) for x in xs])
+
+    def __setitem__(self, i, x):
+        Vector.__setitem__(self, i, [self._own(y) for y in x] if isinstance(i, slice) else self._own(x))
 
 
 class DeviceParameter(LiveObj):
@@ -74,6 +111,8 @@ def pan_display(v):
 
 class MixerDevice(LiveObj):
     __module__ = "Live.MixerDevice"
+    _KIDS = ("sends",)
+    _KID = ("volume", "panning", "track_activator", "cue_volume", "crossfader", "song_tempo")
 
     def __init__(self, n_sends=0):
         LiveObj.__init__(self)
@@ -90,6 +129,8 @@ class MixerDevice(LiveObj):
 
 class Chain(LiveObj):
     __module__ = "Live.Chain"
+    _KIDS = ("devices",)
+    _KID = ("mixer_device",)
 
     def __init__(self, name, devices=None):
         LiveObj.__init__(self)
@@ -99,9 +140,13 @@ class Chain(LiveObj):
         self.mute = False
         self.solo = False
 
+    def delete_device(self, index):
+        del self.devices[index]
+
 
 class DrumPad(LiveObj):
     __module__ = "Live.DrumPad"
+    _KIDS = ("chains",)
 
     def __init__(self, note, name, chains=None):
         LiveObj.__init__(self)
@@ -114,13 +159,14 @@ class DrumPad(LiveObj):
 
 class Device(LiveObj):
     __module__ = "Live.Device"
+    _KIDS = ("parameters", "chains", "drum_pads")
 
     def __init__(self, name, class_name=None, params=None, chains=None, pads=None, kind=1):
         LiveObj.__init__(self)
         self.name = name
         self.class_name = class_name or name
         self.class_display_name = name
-        self.type = kind
+        self.type = kind  # like Live's DeviceType: 1 instrument, 2 audio effect, 4 MIDI effect
         on = DeviceParameter("Device On", 1.0, 0.0, 1.0, quantized=True, items=["Off", "On"])
         self.parameters = Vector([on] + list(params or []))
         self.chains = Vector(chains or [])
@@ -128,6 +174,92 @@ class Device(LiveObj):
         self.can_have_chains = bool(chains) or bool(pads)
         self.can_have_drum_pads = bool(pads)
         self.is_active = True
+        self.calls = []  # methods below that were called, in order
+
+    # a rack's variations, macros and drum pads, and the A/B compare slot
+    def delete_selected_variation(self):
+        self.calls.append("delete_selected_variation")
+
+    def store_variation(self):
+        self.calls.append("store_variation")
+
+    def add_macro(self):
+        self.calls.append("add_macro")
+
+    def save_preset_to_compare_ab_slot(self):
+        self.calls.append("save_preset_to_compare_ab_slot")
+
+    def copy_pad(self, source, dest):
+        self.calls.append("copy_pad")
+        src = [p for p in self.drum_pads if p.note == source][0]
+        dst = [p for p in self.drum_pads if p.note == dest][0]
+        dst.chains = Vector(Chain(c.name, list(c.devices)) for c in src.chains)
+
+
+class Sample(LiveObj):
+    """A Simpler's sample: its slices."""
+    __module__ = "Live.Sample"
+
+    def __init__(self):
+        LiveObj.__init__(self)
+        self.calls = []
+        self.gain = 1.0
+
+    def insert_slice(self, t):
+        self.calls.append("insert_slice")
+
+
+class SimplerDevice(Device):
+    __module__ = "Live.SimplerDevice"
+    _KID = ("sample",)
+
+    def __init__(self, name="Simpler", **kw):
+        Device.__init__(self, name, **kw)
+        self.sample = Sample()
+
+    def crop(self):
+        self.calls.append("crop")
+
+
+class LooperDevice(Device):
+    __module__ = "Live.LooperDevice"
+
+    def __init__(self, name="Looper", **kw):
+        Device.__init__(self, name, kind=2, **kw)
+
+    def clear(self):
+        self.calls.append("clear")
+
+    def record(self):
+        self.calls.append("record")
+
+    def overdub(self):
+        self.calls.append("overdub")
+
+    def undo(self):
+        self.calls.append("undo")
+
+    def half_length(self):
+        self.calls.append("half_length")
+
+    def double_speed(self):
+        self.calls.append("double_speed")
+
+
+class PluginDevice(Device):
+    """A plug-in: Live's API shows its parameters and presets, never its own state (the patch it holds), so nothing
+    can rebuild one."""
+    __module__ = "Live.PluginDevice"
+
+    def __init__(self, name, state=None, **kw):
+        Device.__init__(self, name, **kw)
+        self.presets = Vector()
+        self.selected_preset_index = 0
+        self._state = state  # what only the plug-in knows
+
+
+def _kind_of(name):
+    return 1 if name in Browser.INSTRUMENTS + ("Drum Rack", "Wavetable") else 4 if name == "Arpeggiator" else 2
 
 
 class MidiNote(object):
@@ -170,6 +302,7 @@ class Clip(LiveObj):
         self.legato = False
         self.velocity_amount = 0.0
         self.has_envelopes = False
+        self._envelopes = {}  # parameter ptr -> Envelope
         self._notes = []
         self.file_path = file_path
         self.sample_rate = sample_rate
@@ -259,8 +392,9 @@ class Clip(LiveObj):
         return 60.0 / self._tempo if self.is_audio_clip and not self.warping else 1.0
 
     def _trim_end(self, at):
-        """Like Live when something lands on its tail: the clip now stops at song beat `at`."""
-        if self._arrangement_end is not None:
+        """Like Live when something lands on its tail: the clip now stops at song beat `at` (a looping one keeps its
+        loop and stops sooner)."""
+        if self._arrangement_end is not None or self.looping:
             self._arrangement_end = at
             return
         cut = (self.end_time - at) * self._units_per_beat()
@@ -291,6 +425,7 @@ class Clip(LiveObj):
         c._arrangement_end = None
         c.is_playing = c.is_triggered = False
         c._notes = [_copy_note(n) for n in self._notes]
+        c._envelopes = dict(self._envelopes)
         if self._warp_markers is not None:
             c._warp_markers = list(self._warp_markers)
         return c
@@ -391,6 +526,38 @@ class Clip(LiveObj):
     def stop(self):
         self.is_playing = False
 
+    # automation envelopes (Live 11 API)
+    def automation_envelope(self, p):
+        return self._envelopes.get(p._live_ptr)
+
+    def create_automation_envelope(self, p):
+        env = self._envelopes[p._live_ptr] = Envelope()
+        self.has_envelopes = True
+        return env
+
+    def clear_envelope(self, p):
+        self._envelopes.pop(p._live_ptr, None)
+        self.has_envelopes = bool(self._envelopes)
+
+    def clear_all_envelopes(self):
+        self._envelopes = {}
+        self.has_envelopes = False
+
+    def crop(self):
+        """Like Live for a MIDI clip: only its loop is left (Live writes a new file for an audio clip)."""
+        a, b = self.loop_start, self.loop_end
+        self._notes = [n for n in self._notes if a <= n.start_time < b]
+        self.start_marker, self.end_marker = a, b
+
+    def duplicate_loop(self):
+        """Like Live: the loop twice as long, its notes (and envelopes) copied into the second half."""
+        a, b = self.loop_start, self.loop_end
+        for n in [n for n in self._notes if a <= n.start_time < b]:
+            c = _copy_note(n)
+            c.start_time += b - a
+            self._notes.append(c)
+        self.loop_end = self.end_marker = b + (b - a)
+
     def beat_to_sample_time(self, beat):
         return (beat - self.start_marker) * 60.0 / self._tempo * self.sample_rate + self._file_offset
 
@@ -398,6 +565,18 @@ class Clip(LiveObj):
         return (sample - self._file_offset) / self.sample_rate * self._tempo / 60.0 + self.start_marker
 
     _file_offset = 0.0
+
+
+class Envelope(object):
+    def __init__(self):
+        self.steps = []
+
+    def insert_step(self, t, length, value):
+        self.steps.append((t, length, value))
+
+    def value_at_time(self, t):
+        hit = [v for s, n, v in self.steps if s <= t < s + n]
+        return hit[-1] if hit else 0.0
 
 
 def _copy_note(n):
@@ -414,6 +593,7 @@ class ClipSlot(LiveObj):
         self.canonical_parent = track
         self.clip = None
         self.is_playing = False
+        self.has_stop_button = True
 
     @property
     def has_clip(self):
@@ -478,6 +658,8 @@ class TrackView(LiveObj):
 
 class Track(LiveObj):
     __module__ = "Live.Track"
+    _KIDS = ("devices",)
+    _KID = ("mixer_device",)
 
     def __init__(self, song, kind="midi", name=None):
         LiveObj.__init__(self)
@@ -503,6 +685,13 @@ class Track(LiveObj):
         self.output_routing_channel = self.available_output_routing_channels[0]
         self.output_meter_left = self.output_meter_right = 0.0
         self.back_to_arranger = False
+        self.data = {}
+
+    def get_data(self, key, default):
+        return self.data.get(key, default)
+
+    def set_data(self, key, value):
+        self.data[key] = value
 
     @property
     def input_routing_type(self):
@@ -606,6 +795,7 @@ class Track(LiveObj):
         if self.kind != "midi":
             raise RuntimeError("MIDI clips need a MIDI track")
         c = Clip(self, True, length, start_time=start, arrangement=True)
+        self._overwrite(start, start + length)  # like Live: it trims or removes what it covers
         self.arrangement_clips.append(c)
         self.arrangement_clips.sort(key=lambda x: x.start_time)
         return c
@@ -628,7 +818,7 @@ class Track(LiveObj):
     def insert_device(self, name, index=-1):
         if name not in self.NATIVE:
             raise RuntimeError("Unknown device name: %s" % name)  # like Live: native devices only
-        d = Device(name)
+        d = Device(name, kind=_kind_of(name))
         if index < 0:
             self.devices.append(d)
         else:
@@ -713,8 +903,29 @@ def _copy_device(d, hides):
     return c
 
 
+class Groove(LiveObj):
+    __module__ = "Live.Groove"
+
+    def __init__(self, name):
+        LiveObj.__init__(self)
+        self.name = name
+        self.base = 1
+        self.timing_amount = self.velocity_amount = self.random_amount = self.quantization_amount = 0.0
+
+
+class GroovePool(LiveObj):
+    __module__ = "Live.GroovePool"
+    _KIDS = ("grooves",)
+
+    def __init__(self):
+        LiveObj.__init__(self)
+        self.grooves = Vector([Groove("Swing 16-55")])
+
+
 class Song(LiveObj):
     __module__ = "Live.Song"
+    _KIDS = ("scenes", "cue_points")
+    _KID = ("groove_pool",)
     duplicate_hides: dict = {}  # device name → parameter names Live doesn't list on a duplicated track's copy
 
     def __init__(self, n_scenes=8):
@@ -754,6 +965,13 @@ class Song(LiveObj):
         self._undo_open = None  # song state when the open undo group began
         self._undo_groups = []
         self.data = {}
+        self.groove_pool = GroovePool()
+
+    def move_device(self, device, target, position):
+        """Like Live: the same device, moved onto another track or chain (or along its own) at `position`."""
+        device.canonical_parent.devices.remove(device)
+        target.devices.insert(min(position, len(target.devices)), device)
+        return position
 
     # tracks
     def _insert(self, index, kind):
@@ -946,6 +1164,7 @@ class Song(LiveObj):
         if self._undo_open is not None:
             self._undo_groups.append(self._undo_open)
             self._undo_open = None
+            self.undo_count += 1  # one more step in Live's undo history
 
     def get_data(self, key, default):
         return self.data.get(key, default)
@@ -955,6 +1174,15 @@ class Song(LiveObj):
 
     def tap_tempo(self):
         pass
+
+    def set_or_delete_cue(self):
+        """Like Live: a new locator at the playhead, or the one that is there goes."""
+        hit = [c for c in self.cue_points if abs(c.time - self._time) < 1e-9]
+        if hit:
+            self.cue_points.remove(hit[0])
+        else:
+            self.cue_points.append(CuePoint("", self._time))
+            self.cue_points.sort(key=lambda c: c.time)
 
 
 def _under(t, g):
@@ -999,6 +1227,7 @@ class Browser(LiveObj):
         self.plugins = BrowserItem("Plug-Ins", [BrowserItem("VST3", [
             BrowserItem("Vital", loadable=True, device=True, kind="device"),
             BrowserItem("Serum 2", loadable=True, device=True, kind="device"),
+            BrowserItem("Pro-Q 3", loadable=True, device=True, kind="device"),  # an audio effect
         ])])
         self.user_library = BrowserItem("User Library", [
             BrowserItem("Presets", [BrowserItem("Instruments", [BrowserItem("Audial Tests", [
@@ -1015,6 +1244,7 @@ class Browser(LiveObj):
         self.current_project = BrowserItem("Current Project", [])
         self.user_folders = Vector()
         self.previewing = None
+        self.hotswap_target = None
 
     INSTRUMENTS = ("Operator", "Drift", "Vital", "Serum 2", "Simpler")
     arm_on_load = True  # like Live 12 (P01a, P10, P25): see _instrument
@@ -1038,13 +1268,17 @@ class Browser(LiveObj):
         if t.kind == "midi" and name in self.INSTRUMENTS:
             self._instrument(t, name)
         else:
-            t.devices.append(Device(name))
+            t.devices.append(Device(name, kind=_kind_of(name)))
 
     def _instrument(self, t, name):
         """Like Live 12 in the December 20 runs: an instrument loaded onto an empty MIDI track arms it, and with
         Exclusive Arm on that disarms every other track (P01a, P10, P25; not P16 or P20, whose tracks had a clip)."""
         empty = not len(t.devices) and not len(t.arrangement_clips) and not any(x.has_clip for x in t.clip_slots)
-        t.devices.append(Device(name))
+        old = [i for i, d in enumerate(t.devices) if d.type == 1]
+        if old:  # like Live: a track holds one instrument, and a new one replaces it
+            t.devices[old[0]] = Device(name)
+        else:
+            t.devices.append(Device(name))
         if empty:
             self._arm(t)
 

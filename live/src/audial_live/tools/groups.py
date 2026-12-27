@@ -24,7 +24,7 @@ def make_group_impl(L, name: str, tracks: list[dict], color, template, index=Non
 
     snap = L.call("set.snapshot", scenes=False, returns=False)
     rows = snap["tracks"]
-    groups = [t for t in rows if t["kind"] == "group"]
+    groups = [t for t in rows if t["kind"] == "group" and not t.get("kept")]  # not one deleted and kept for undo
     if not groups:
         raise LiveError("NOT_FOUND", "this set has no group track to copy. Select any track in Live and press "
                                      "Cmd+G (Ctrl+G on Windows) once; after that make_group can create new groups.")

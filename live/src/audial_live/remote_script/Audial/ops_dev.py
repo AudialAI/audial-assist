@@ -3,6 +3,7 @@ import os
 import sys
 import traceback
 
+from . import ops_keep
 from .dispatch import OpError
 from .lom import encode
 
@@ -63,6 +64,7 @@ def make(core):
         return {"reloading": True}
 
     def op_exec(ctx, a):
+        ops_keep.check_exec(ctx)  # what it changes can't be undone: off while Assist records, and for its tools
         if not os.path.exists(DEV_EXEC_FLAG):
             raise OpError("AUTH", "dev.exec is off (create %s to switch it on)" % DEV_EXEC_FLAG)
         ns = {"song": ctx.song, "app": ctx.app, "Live": ctx.live, "ctx": ctx, "core": core, "result": None}

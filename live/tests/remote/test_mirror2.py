@@ -264,3 +264,54 @@ def test_note_comparison_is_fast_on_dense_clips():
     out = _note_diff(old, new)
     assert time.perf_counter() - t < 0.05
     assert out == "5000 added, 5000 removed"
+
+
+def test_an_undo_from_history_keeps_what_the_producer_changed_before_it(stack):
+    """Before an undo changes the set, what the producer changed since the baseline is kept to be said (hold); after
+    it, the set as the undo left it is the baseline (keep), so what it put back isn't taken for the producer's edit
+    and nothing already kept is lost."""
+    ids = _set(stack)
+    c = stack.client
+    c.call("mirror.mark")
+    agent = _agent(stack)
+    agent.call("track.set", track=ids["Bass"], props={"mute": True})  # the assistant's reply mutes Bass
+    stack.song.tracks[0].solo = True  # meanwhile the producer solos Kick
+    assert c.call("mirror.turn_end")["during"] == ['Track %s "Kick": soloed' % ids["Kick"]]
+    stack.song.tempo = 128.0  # between replies the producer changes the tempo
+    c.call("mirror.mark", hold=True)  # History's Undo is about to unmute Bass
+    stack.song.tracks[1].mute = False
+    c.call("mirror.mark", keep=True)
+    out = c.call("mirror.changes", mark=False)
+    assert out["during"] == ['Track %s "Kick": soloed' % ids["Kick"]]
+    assert out["lines"] == ["Tempo 120 → 128 BPM"]  # and not the undo's unmute
+    c.call("mirror.accept", read_id=out["read_id"])
+    again = c.call("mirror.changes", mark=False)
+    assert again["lines"] == [] and again["during"] == []  # said once
+
+
+def test_an_undo_while_the_assistant_works_keeps_the_producers_edits_as_made_meanwhile(stack):
+    ids = _set(stack)
+    c = stack.client
+    c.call("mirror.mark")
+    agent = _agent(stack)
+    agent.call("track.set", track=ids["Bass"], props={"mute": True})  # the assistant's own write: not reported
+    stack.song.tracks[0].solo = True  # the producer, mid-reply
+    c.call("mirror.mark", hold=True)  # an undo from History, mid-reply, changes Lead
+    stack.song.tracks[2].arm = True
+    c.call("mirror.mark", keep=True)
+    stack.song.tempo = 128.0  # and the producer again, after it
+    end = c.call("mirror.turn_end")
+    assert end["during"] == ['Track %s "Kick": soloed' % ids["Kick"], "Tempo 120 → 128 BPM"]
+    out = c.call("mirror.changes", mark=False)
+    assert out["lines"] == [] and out["during"] == end["during"]
+
+
+def test_a_plain_mark_still_starts_from_nothing(stack):
+    _set(stack)
+    c = stack.client
+    c.call("mirror.mark")
+    stack.song.tempo = 128.0
+    c.call("mirror.mark", hold=True)
+    c.call("mirror.mark")  # a new chat
+    out = c.call("mirror.changes", mark=False)
+    assert out["lines"] == [] and out["during"] == []

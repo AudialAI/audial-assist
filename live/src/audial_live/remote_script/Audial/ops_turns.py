@@ -21,7 +21,7 @@ from .dispatch import NOT_YET, OpError, Pending
 
 APP_CLIENT = "audial-app"
 APP_SERVER_CLIENT = "audial-live/app"  # the audial-live MCP server started by the app (AUDIAL_APP_SOCKET set)
-_EXEMPT = ("turn.", "events.", "set.ident", "context.", "dev.")
+_EXEMPT = ("turn.", "events.", "set.ident", "context.", "dev.", "undo.")
 IDLE_S = 30.0
 VERIFY_S = 0.5
 MAX_NOTE_CLIPS = 400

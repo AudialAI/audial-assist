@@ -73,6 +73,18 @@ test("mark keeps the set as it is now, and never throws", async () => {
   expect(live.calls).toEqual(["mirror.mark", "mirror.mark"]);
 });
 
+test("around an undo from History, Live keeps what the producer changed before it and takes the undo's result as the baseline", async () => {
+  const live = new FakeLive();
+  const m = new LiveMirror(live);
+  await m.hold();
+  await m.keep();
+  expect(live.calls).toEqual(["mirror.mark", "mirror.mark"]);
+  expect(live.args).toEqual([{ hold: true }, { keep: true }]);
+  live.answers["mirror.mark"] = new Error("Live isn't there");
+  await m.hold(); // never throws
+  await m.keep();
+});
+
 test("the end of the assistant's turn goes to Live as turn_end (which keeps what the producer did meanwhile)", async () => {
   const live = new FakeLive();
   live.answers["mirror.turn_end"] = { during: [] };

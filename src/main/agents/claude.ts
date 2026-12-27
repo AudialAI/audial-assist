@@ -4,9 +4,40 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { LaunchContext, LaunchSpec } from "../../shared/types";
+import { commandsFenced } from "../undo/fence";
 import { appInstructions } from "../workspace";
 import { SERVER_NAMES, toolRules } from "./permissions";
 import { commandLine } from "./quote";
+
+/** The first Claude Code to know each settings key the app writes beyond the sandbox's first ones, from Claude Code's
+ * changelog ("Added …", or for autoAllowBashIfSandboxed the earliest entry that names it). An older CLI could refuse a
+ * settings file with a key it doesn't know, and then nothing in it would apply, so each key goes only to a CLI known
+ * to take it. */
+const SINCE = {
+  disableAllHooks: [1, 0, 68],
+  autoAllowBashIfSandboxed: [2, 1, 34],
+  failIfUnavailable: [2, 1, 83], // always written (the fence needs it): the floor for a CLI of unknown version
+  allowAppleEvents: [2, 1, 181],
+  filesystemDisabled: [2, 1, 216],
+  onFailure: [2, 1, 295], // "onFailure": "block" on a command hook
+};
+type Version = number[];
+
+/** x.y.z (a suffix such as -beta.1 is ignored); anything else: null. */
+function parseVersion(v: string | null | undefined): Version | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v ?? "");
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+}
+
+const atLeast = (v: Version, min: Version) => {
+  for (let i = 0; i < 3; i++) if (v[i] !== min[i]) return v[i] > min[i];
+  return true;
+};
+
+/** Does this CLI know a key Claude Code added in `min`? An unknown version is taken as the floor: it is given
+ * failIfUnavailable anyway, so a key at least that old adds no new risk. onFailure needs a known version. */
+const knows = (version: string | null | undefined, min: Version) =>
+  atLeast(parseVersion(version) ?? SINCE.failIfUnavailable, min);
 
 export function claudeLaunch(c: LaunchContext): LaunchSpec {
   const dir = c.configDir;
@@ -21,8 +52,30 @@ export function claudeLaunch(c: LaunchContext): LaunchSpec {
   const hook = (event: string) => [{ hooks: [{ type: "command", command: `${commandLine(c.hook)} claude ${event}` }] }];
   // The chat view reads turn ends from the structured stream, so it needs no Stop hook.
   const chat = c.style === "chat";
-  const settings = { permissions: { allow, ask },
-    hooks: { UserPromptSubmit: hook("prompt"), ...(chat ? {} : { Stop: hook("stop") }) } };
+  // The fence, at every freedom level ("Never ask" too: bypassPermissions skips questions, not hooks or the sandbox).
+  // Commands run in Claude Code's sandbox, which lets them write only in its working folder (the set's work folder,
+  // below) and temp folders, with no way to run one outside it. File edits ask the app first (hooks/audial-gate), which
+  // refuses any outside the work folder, and refuses them all when it can't be asked.
+  // The user's own settings load too (--setting-sources user), and these settings outrank them only for keys they set,
+  // so the ones a user could turn part of the fence off with are pinned: auto-approving sandboxed commands (which would
+  // stop "Ask" and "Change freely" asking), Apple Events, the sandbox's filesystem isolation, and hooks altogether.
+  // A hook command that can't run (a missing gate, say) lets the edit go on, unless the hook says onFailure "block".
+  // Each key only for a CLI that knows it (SINCE); onFailure only for a known version.
+  // Off macOS there is no sandbox to fence commands with, so they're off (Bash, and Windows' PowerShell tool); file
+  // edits still ask the app (on Windows through the Python gate: there is no sh there, servers.ts gateCommand).
+  const has = (min: Version) => knows(c.agentVersion, min);
+  const fenced = commandsFenced();
+  const sandbox = { enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+    ...(has(SINCE.autoAllowBashIfSandboxed) ? { autoAllowBashIfSandboxed: false } : {}),
+    ...(has(SINCE.allowAppleEvents) ? { allowAppleEvents: false } : {}),
+    ...(has(SINCE.filesystemDisabled) ? { filesystem: { disabled: false } } : {}) };
+  const v = parseVersion(c.agentVersion);
+  const block = v && atLeast(v, SINCE.onFailure) ? { onFailure: "block" } : {};
+  const gate = [{ matcher: "Edit|Write|MultiEdit|NotebookEdit",
+    hooks: [{ type: "command", command: `${commandLine(c.gate)} claude pre-edit`, ...block }] }];
+  const hooksOn = has(SINCE.disableAllHooks) ? { disableAllHooks: false } : {};
+  const settings = { permissions: { allow, ask, ...(fenced ? {} : { deny: ["Bash", "PowerShell"] }) }, ...(fenced ? { sandbox } : {}), ...hooksOn,
+    hooks: { UserPromptSubmit: hook("prompt"), ...(chat ? {} : { Stop: hook("stop") }), PreToolUse: gate } };
   const mcp = { mcpServers: { [SERVER_NAMES.live]: c.servers.live, [SERVER_NAMES.audial]: c.servers.audial } };
   const session = c.resumeId ? ["--resume", c.resumeId] : c.newSessionId ? ["--session-id", c.newSessionId] : [];
   const title = c.workspace.state.name || "Untitled set";

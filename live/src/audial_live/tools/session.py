@@ -174,11 +174,17 @@ def register(mcp, live):
 
         include=["clips"] adds session clips and arrangement clips ([start_beat, end_beat, name], and "muted" when
         the clip is deactivated). A set too big to list in full comes back as an outline of its groups and tracks
-        (index, name, kind); group= and name= then give full detail for part of it."""
+        (index, name, kind); group= and name= then give full detail for part of it. Deleted tracks kept for undo
+        are under `kept`."""
         inc = list(include or [])
         search = bool(name) and "clips" not in inc  # clip names are searched too
         snap = live().call("set.snapshot", include=inc + (["clips"] if search else []), scenes=scenes)
-        tracks = snap.get("tracks") or []
+        tracks = [t for t in snap.get("tracks") or [] if not t.get("kept")]
+        kept = [t for t in (snap.get("tracks") or []) + (snap.get("returns") or []) if t.get("kept")]
+        if kept:  # deleted while Assist records, kept muted so it can undo that: not part of the set to work on
+            snap = {**snap, "kept": kept}
+            if "returns" in snap:
+                snap["returns"] = [t for t in snap["returns"] if not t.get("kept")]
         if group is not None:
             g = next((t for t in tracks if t.get("i") == group), None)
             if g is None or g.get("kind") != "group":

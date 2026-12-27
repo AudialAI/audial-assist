@@ -563,20 +563,37 @@ test("when the chat view can't start, the terminal shows with a notice", async (
   await expect(w.getByTestId("composer")).toHaveCount(0);
 });
 
-for (const [agent, name, allowed] of [["codex", "Codex", "Ran it."], ["opencode", "OpenCode", "Done"]] as const) {
+// Codex's commands never ask in Assist (the fence refuses any that would): its question here is a file change in the
+// set's work folder.
+for (const [agent, name, ask, title, allowed] of [["codex", "Codex", "patch-in", "Change files", "Changed it."],
+  ["opencode", "OpenCode", "ask", "Run a command", "Done"]] as const) {
   test(`Codex and OpenCode chat the same way: ${name}`, async () => {
     await start(agent);
     await expect(box()).toHaveAttribute("placeholder", `Message ${name}…`);
     await say("hello");
     await expect(reply(`Hi from fake ${agent}`)).toHaveCount(1);
-    await say("ask");
+    await say(ask);
     const card = w.getByTestId("permission");
-    await expect(card).toContainText("Run a command");
+    await expect(card).toContainText(title);
     await card.getByRole("button", { name: "Allow once" }).click();
     await expect(card).toContainText("Allowed");
     await expect(reply(allowed)).toHaveCount(1);
   });
 }
+
+test("Codex: a command that asks to run outside the work folder is refused, with a notice instead of a card", async () => {
+  await start("codex");
+  await say("download");
+  await expect(reply("Not downloaded.")).toHaveCount(1);
+  await expect(w.getByText("The assistant asked to run a command outside this set's work folder. Assist said no, so every change can be undone.")).toBeVisible();
+  await expect(w.getByTestId("permission")).toHaveCount(0);
+  const stdin = () => fs.readFileSync(f.agentLog + ".stdin", "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  expect(stdin().find((l) => l.result)?.result).toEqual({ decision: "decline" });
+  // Codex is told why, in the brief's words, as a message it reads at its next step.
+  expect(stdin().filter((l) => l.method === "turn/steer").map((l) => l.params.input[0].text)).toEqual([
+    "Assist runs commands only inside this set's work folder, so every change can be undone. Do the work there, then use the files tool to put results anywhere else."]);
+  await expect(w.getByTestId("msg-user")).toHaveCount(1); // the app's words aren't shown as the user's
+});
 
 test("the model menu changes the model", async () => {
   await start();

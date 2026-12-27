@@ -1,6 +1,7 @@
 // The app's side of the set mirror. The control surface keeps a read of the set: the app marks it at the end of every
-// turn (and when an assistant starts), and each new message asks what changed since. Those are the producer's own
-// edits by hand, since the assistant's changes are in the mark, so the assistant starts from what they did.
+// turn (and when an assistant starts, and around each undo from History), and each new message asks what changed
+// since. Those are the producer's own edits by hand, since the assistant's changes (and the undos) are in the mark, so
+// the assistant starts from what they did.
 export const CHANGES_HEADER = "Since your last reply, the producer changed this in Live:";
 export const DURING_HEADER = "While you were replying, the producer also changed this in Live:";
 export const INTERRUPTED_HEADER = "Since your last reply (which was stopped part-way), this changed in Live, including what that reply itself changed:";
@@ -24,10 +25,27 @@ export class LiveMirror {
     this.idsStale = true;
   }
 
-  /** Keep the set as it is now as the baseline (a new chat, or after Undo this turn). Never throws. */
+  /** Keep the set as it is now as the baseline, with nothing left to be said (a new chat). Never throws. */
   async mark(): Promise<void> {
     try {
       await this.live.call("mirror.mark", {}, 30_000);
+    } catch { /* the next message's read sets a baseline */ }
+  }
+
+  /** Before an undo from History changes the set: Live keeps what changed since the baseline (the producer's) for the
+   * next message, and takes the set as it is now as the baseline. Never throws (an older control surface takes it as
+   * a plain mark). */
+  async hold(): Promise<void> {
+    try {
+      await this.live.call("mirror.mark", { hold: true }, 30_000);
+    } catch { /* the next message's read sets a baseline */ }
+  }
+
+  /** After it: the set as the undo left it is the baseline (what it put back isn't the producer's edit), and what Live
+   * kept to be said stays. Never throws. */
+  async keep(): Promise<void> {
+    try {
+      await this.live.call("mirror.mark", { keep: true }, 30_000);
     } catch { /* the next message's read sets a baseline */ }
   }
 

@@ -1,6 +1,6 @@
 # Audial for Ableton Live: Claude Desktop extension
 
-Lets Claude Desktop control your open Ableton Live Set (59 tools: tracks, clips, notes, devices, mixer, browser,
+Lets Claude Desktop control your open Ableton Live Set (60 tools: tracks, clips, notes, devices, mixer, browser,
 audio and MIDI import and export). Everything stays on your computer: the extension talks to Live over a local
 connection (127.0.0.1) guarded by a token, and sends nothing to Audial.
 

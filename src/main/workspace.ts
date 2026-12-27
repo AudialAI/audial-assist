@@ -52,12 +52,12 @@ export function appInstructions(kind: "claude" | "agents"): string {
 
 const CONTEXT_LINE: Record<"CLAUDE.md" | "AGENTS.md", string> = {
   // Claude Code gets what is selected in Live with each prompt (the app's UserPromptSubmit hook).
-  "CLAUDE.md": `- "This clip", "the selected track": each of the user's messages comes with what is selected in Live (and says so
-  if the user undid your last turn from the app). If one doesn't, call \`live_context\` before acting.`,
+  "CLAUDE.md": `- "This clip", "the selected track": each of the user's messages comes with what is selected in Live (and what
+  the user undid or redid from Assist since your last reply). If one doesn't, call \`live_context\` before acting.`,
   // Codex and OpenCode in the chat view get the same line at the start of each message (the app adds it); in the
   // terminal they get none, so they ask.
   "AGENTS.md": `- "This clip", "the selected track": each message may start with a [Live] line describing what's selected, what
-  the producer changed in Live by hand since your last reply, and whether the user undid your last turn from the app;
+  the producer changed in Live by hand since your last reply, and what the user undid or redid from Assist since then;
   if it doesn't, call \`live_context\` before acting: its \`producer_changes\` (and
   \`producer_changes_while_you_worked\`) say what the producer changed by hand since your last reply.`,
 };

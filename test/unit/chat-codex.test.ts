@@ -3,6 +3,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CodexChat, shellScript } from "../../src/main/chat/codex";
 import { ResumeFailedError, type ToolServer } from "../../src/main/chat/adapter";
+import { ChatSession } from "../../src/main/chat/session";
+import { COMMAND_FENCE_MESSAGE, FENCE_MESSAGE } from "../../src/main/undo/fence";
 import type { ChatEvent } from "../../src/shared/chat";
 import type { LaunchSpec, Speed } from "../../src/shared/types";
 import { tmpdir } from "./helpers";
@@ -12,12 +14,13 @@ const live: CodexChat[] = [];
 afterEach(async () => { await Promise.all(live.splice(0).map((c) => c.kill())); });
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-function setup(env: Record<string, string> = {}, resumeId: string | null = null, speed?: Speed) {
+function setup(env: Record<string, string> = {}, resumeId: string | null = null, speed?: Speed,
+  sandbox: "workspace-write" | "read-only" | null = "workspace-write") {
   const dir = tmpdir();
   const log = path.join(dir, "agent.log");
   const spec: LaunchSpec = {
     file: process.execPath, args: [FAKE, "codex", "app-server"], cwd: dir, files: [],
-    env: { FAKE_AGENT_LOG: log, ...env }, chat: { resumeId, title: "t", ...(speed ? { speed } : {}) },
+    env: { FAKE_AGENT_LOG: log, ...env }, chat: { resumeId, title: "t", ...(speed ? { speed } : {}), ...(sandbox ? { sandbox } : {}) },
   };
   const chat = new CodexChat();
   live.push(chat);
@@ -70,6 +73,17 @@ describe("CodexChat", () => {
     expect(lines.some((l) => "jsonrpc" in l)).toBe(false);
   });
 
+  it("starts and resumes threads with the launch's sandbox: read-only off macOS, and when the launch names none", async () => {
+    for (const sandbox of ["read-only", null] as const) {
+      const s = setup({}, null, undefined, sandbox);
+      await s.chat.start(s.spec, {});
+      expect(s.stdin().find((l) => l.method === "thread/start").params, String(sandbox)).toMatchObject({ sandbox: "read-only", approvalPolicy: "on-request" });
+      const r = setup({}, "abc-123", undefined, sandbox);
+      await r.chat.start(r.spec, {});
+      expect(r.stdin().find((l) => l.method === "thread/resume").params.sandbox, String(sandbox)).toBe("read-only");
+    }
+  });
+
   it("resumes a saved thread", async () => {
     const s = setup({}, "abc-123");
     await s.chat.start(s.spec, {});
@@ -83,33 +97,135 @@ describe("CodexChat", () => {
     await expect(s.chat.start(s.spec, {})).rejects.toBeInstanceOf(ResumeFailedError);
   });
 
-  it("turns a permission request into a card and answers it", async () => {
+  it("a file change inside the work folder becomes a card, and is answered", async () => {
     const s = await started();
-    s.chat.send({ text: "please ask", images: [] });
+    s.chat.send({ text: "patch-in", images: [] });
     await until(() => s.events.some((e) => e.type === "permission"));
     const card = s.events.find((e) => e.type === "permission");
-    expect(card).toEqual({ type: "permission", id: "codex-0", title: "Allow: Run a command", detail: "ls", canAlways: true });
+    expect(card).toEqual({ type: "permission", id: "codex-0", title: "Allow: Change files", detail: path.join(s.dir, "notes.txt"), canAlways: true });
     s.chat.answer("codex-0", "once");
     await until(() => ended(s.events) > 0);
     expect(s.events).toContainEqual({ type: "permission-done", id: "codex-0", status: "allowed" });
-    expect(s.events).toContainEqual(expect.objectContaining({ type: "tool", id: "exec-1", status: "done", output: "file.txt" }));
-    expect(s.events).toContainEqual(expect.objectContaining({ type: "text", id: "msg-a", text: "Ran it." }));
+    expect(s.events).toContainEqual(expect.objectContaining({ type: "tool", id: "patch-1", status: "done" }));
+    expect(s.events).toContainEqual(expect.objectContaining({ type: "text", id: "msg-p", text: "Changed it." }));
     expect(s.stdin().find((l) => l.id === 0 && l.result)).toEqual({ id: 0, result: { decision: "accept" } });
+    expect(s.stdin().some((l) => l.method === "turn/steer")).toBe(false);
   });
 
-  it("a command's card shows the whole script it will run, and why it asks", async () => {
+  const COMMAND_NOTICE = "The assistant asked to run a command outside this set's work folder. Assist said no, so every change can be undone.";
+  const FILE_NOTICE = "The assistant asked to change files outside this set's work folder. Assist said no, so every change can be undone.";
+  /** What the app handed Codex mid-turn (turn/steer), as text. */
+  const steers = (s: ReturnType<typeof setup>) => s.stdin().filter((l) => l.method === "turn/steer")
+    .map((l) => ({ turn: l.params.expectedTurnId, text: l.params.input.map((i: { text?: string }) => i.text).join("") }));
+
+  it("an escalation request is declined with the fence message", async () => {
     const s = await started();
+    const signals: string[] = [];
+    s.chat.on("taken", (id: string) => signals.push(`taken ${id}`));
+    s.chat.on("steer-failed", (id: string) => signals.push(`steer-failed ${id}`));
     s.chat.send({ text: "download", images: [] });
-    await until(() => s.events.some((e) => e.type === "permission"));
-    const script = "cd /tmp && curl -sL https://example.test/a.zip -o a.zip && unzip -o a.zip && echo 'done' && rm a.zip";
-    expect(s.events.find((e) => e.type === "permission")).toEqual({
-      type: "permission", id: "codex-0", title: "Allow: Run a command", detail: `${script}\n\nReason: Needs network access to download the file.`, canAlways: true,
-    });
-    s.chat.answer("codex-0", "once");
     await until(() => ended(s.events) > 0);
+    // Refused at once, with no card: Codex is told no, then why (a decline carries no reason), and the chat says so.
+    expect(s.events.some((e) => e.type === "permission")).toBe(false);
+    expect(s.stdin().find((l) => l.id === 0 && l.result)).toEqual({ id: 0, result: { decision: "decline" } });
+    expect(steers(s)).toEqual([{ turn: "turn-1", text: COMMAND_FENCE_MESSAGE }]);
+    expect(COMMAND_FENCE_MESSAGE).toBe("Assist runs commands only inside this set's work folder, so every change can be undone. Do the work there, then use the files tool to put results anywhere else.");
+    expect(s.events).toContainEqual({ type: "error", text: COMMAND_NOTICE });
+    // Its row still shows the whole script, and ends declined.
+    const script = "cd /tmp && curl -sL https://example.test/a.zip -o a.zip && unzip -o a.zip && echo 'done' && rm a.zip";
     const rows = s.events.filter((e) => e.type === "tool" && e.id === "exec-2");
     expect(rows.length).toBeGreaterThanOrEqual(2);
     for (const r of rows) expect(r).toMatchObject({ title: "Run a command", detail: script });
+    expect(rows.at(-1)).toMatchObject({ status: "denied" });
+    expect(s.events).toContainEqual(expect.objectContaining({ type: "text", text: "Not downloaded." }));
+    expect(signals).toEqual([]); // the app's own words aren't one of the user's messages
+    // A request that gives no reason is refused the same way: nothing in it says it stays in the sandbox.
+    s.chat.send({ text: "please ask", images: [] });
+    await until(() => ended(s.events) > 1);
+    expect(s.events.some((e) => e.type === "permission")).toBe(false);
+    expect(s.stdin().filter((l) => l.result?.decision === "decline")).toHaveLength(2);
+    expect(steers(s)).toEqual([{ turn: "turn-1", text: COMMAND_FENCE_MESSAGE }, { turn: "turn-2", text: COMMAND_FENCE_MESSAGE }]);
+    expect(s.events).toContainEqual(expect.objectContaining({ type: "tool", id: "exec-1", status: "denied" }));
+  });
+
+  it("a file change outside the roots is declined", async () => {
+    const s = await started();
+    // A new file beside the work folder, a file in it moved out of it, and a request for a change Codex never showed.
+    for (const [i, text] of ["patch-out", "patch-move", "patch-unknown"].entries()) {
+      s.chat.send({ text, images: [] });
+      await until(() => ended(s.events) > i);
+      expect(s.stdin().find((l) => l.id === i && l.result)).toEqual({ id: i, result: { decision: "decline" } });
+    }
+    expect(s.events.some((e) => e.type === "permission")).toBe(false);
+    expect(steers(s)).toEqual([1, 2, 3].map((n) => ({ turn: `turn-${n}`, text: FENCE_MESSAGE })));
+    expect(s.events.filter((e) => e.type === "error")).toEqual([1, 2, 3].map(() => ({ type: "error", text: FILE_NOTICE })));
+    expect(s.events.filter((e) => e.type === "tool" && e.id === "patch-1" && e.status === "denied")).toHaveLength(2);
+  });
+
+  it("a file change in another of the launch's roots keeps its card", async () => {
+    // Codex's launch names the folders its changes may go to (the work folder, then where Assist stages presets).
+    const s = setup();
+    s.spec.chat!.roots = [s.dir, path.join(path.dirname(s.dir), "elsewhere")];
+    await s.chat.start(s.spec, {});
+    s.chat.send({ text: "patch-out", images: [] });
+    await until(() => s.events.some((e) => e.type === "permission"));
+    expect(s.events.find((e) => e.type === "permission")).toMatchObject({ title: "Allow: Change files", detail: path.join(path.dirname(s.dir), "elsewhere", "song.txt") });
+    s.chat.answer("codex-0", "deny");
+    await until(() => ended(s.events) > 0);
+    expect(s.stdin().some((l) => l.method === "turn/steer")).toBe(false);
+  });
+
+  it("ordinary sandboxed commands are untouched", async () => {
+    const s = await started();
+    s.chat.send({ text: "sandboxed", images: [] });
+    await until(() => ended(s.events) > 0);
+    const rows = s.events.filter((e) => e.type === "tool" && e.id === "exec-3");
+    expect(rows.map((r) => r.type === "tool" && r.status)).toEqual(["running", "done"]);
+    for (const r of rows) expect(r).toMatchObject({ title: "Run a command", detail: "echo hi > out.txt" });
+    expect(s.events.some((e) => e.type === "permission" || e.type === "error")).toBe(false);
+    expect(s.stdin().some((l) => l.result || l.method === "turn/steer")).toBe(false);
+    expect(fs.readFileSync(path.join(s.dir, "out.txt"), "utf8")).toBe("hi\n");
+  });
+
+  it("never ask declines too", async () => {
+    // "Never ask" lets everything that asks go on without a card. The fence refuses before anything is asked, so no
+    // answer, the user's or the app's, can let a command out.
+    const s = setup();
+    const asked: unknown[] = [];
+    const session = new ChatSession({ agent: "codex", adapter: s.chat, logFile: path.join(s.dir, "chat.json"),
+      gate: (tool) => { asked.push(tool); return { do: "allow" }; } });
+    let turns = 0;
+    session.on("turn-end", () => turns++);
+    await session.start(s.spec, {});
+    expect(session.send("download", [])).toBe(true);
+    await until(() => turns > 0);
+    expect(asked).toEqual([]);
+    expect(s.stdin().find((l) => l.id === 0 && l.result)).toEqual({ id: 0, result: { decision: "decline" } });
+    expect(steers(s)).toEqual([{ turn: "turn-1", text: COMMAND_FENCE_MESSAGE }]);
+    const parts = session.state.items.flatMap((i) => i.parts);
+    expect(parts.some((p) => p.kind === "permission")).toBe(false);
+    expect(parts).toContainEqual(expect.objectContaining({ kind: "error", text: COMMAND_NOTICE }));
+    await session.kill();
+  });
+
+  it("never answers with a decision that saves a rule, whatever the user picks", async () => {
+    // Codex offers acceptWithExecpolicyAmendment on an escalation: it would save the command as an allow rule in the
+    // Codex home, and from then on that command runs outside the sandbox without asking. The app sends only plain
+    // decisions: decline for every command, accept / acceptForSession / decline for a file card.
+    const answers: string[] = [];
+    for (const pick of ["once", "always", "deny"] as const) {
+      const s = await started();
+      s.chat.send({ text: "download", images: [] });
+      await until(() => ended(s.events) > 0);
+      s.chat.send({ text: "patch-in", images: [] });
+      await until(() => s.events.some((e) => e.type === "permission"));
+      s.chat.answer("codex-1", pick);
+      await until(() => ended(s.events) > 1);
+      const replies = s.stdin().filter((l) => "result" in l && !("method" in l));
+      expect(JSON.stringify(replies), pick).not.toMatch(/[Aa]mendment|execpolicy|prefix_rule/);
+      answers.push(...replies.map((r) => r.result.decision));
+    }
+    expect(answers).toEqual(["decline", "accept", "decline", "acceptForSession", "decline", "decline"]);
   });
 
   it("notifications for another thread (a sub-agent's) don't end or change our turn", async () => {
@@ -125,21 +241,21 @@ describe("CodexChat", () => {
     expect(s.events.at(-1)).toEqual({ type: "turn-end", stopped: false });
   });
 
-  it("a denied command ends declined", async () => {
+  it("a denied file change ends declined", async () => {
     const s = await started();
-    s.chat.send({ text: "please ask", images: [] });
+    s.chat.send({ text: "patch-in", images: [] });
     await until(() => s.events.some((e) => e.type === "permission"));
     s.chat.answer("codex-0", "deny");
     await until(() => ended(s.events) > 0);
     expect(s.events).toContainEqual({ type: "permission-done", id: "codex-0", status: "denied" });
-    expect(s.events).toContainEqual(expect.objectContaining({ type: "tool", id: "exec-1", status: "denied" }));
-    expect(s.events).toContainEqual(expect.objectContaining({ type: "text", text: "Skipped." }));
+    expect(s.events).toContainEqual(expect.objectContaining({ type: "tool", id: "patch-1", status: "denied" }));
+    expect(s.events).toContainEqual(expect.objectContaining({ type: "text", text: "Left it." }));
     expect(s.stdin().find((l) => l.id === 0 && l.result).result).toEqual({ decision: "decline" });
   });
 
   it("answers always with acceptForSession", async () => {
     const s = await started();
-    s.chat.send({ text: "please ask", images: [] });
+    s.chat.send({ text: "patch-in", images: [] });
     await until(() => s.events.some((e) => e.type === "permission"));
     s.chat.answer("codex-0", "always");
     await until(() => ended(s.events) > 0);
@@ -329,7 +445,7 @@ describe("CodexChat", () => {
   it("answering an unknown or finished request does nothing", async () => {
     const s = await started();
     s.chat.answer("codex-99", "once");
-    s.chat.send({ text: "please ask", images: [] });
+    s.chat.send({ text: "patch-in", images: [] });
     await until(() => s.events.some((e) => e.type === "permission"));
     s.chat.answer("codex-0", "once");
     s.chat.answer("codex-0", "deny");
@@ -398,7 +514,7 @@ describe("CodexChat", () => {
 
   it("answering after the turn ended writes nothing", async () => {
     const s = await started();
-    s.chat.send({ text: "please ask", images: [] });
+    s.chat.send({ text: "patch-in", images: [] });
     await until(() => s.events.some((e) => e.type === "permission"));
     s.chat.interrupt();
     await until(() => ended(s.events) > 0);

@@ -1,22 +1,30 @@
+import fs from "node:fs";
+import path from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import { TurnTracker } from "../../src/main/hub/turns";
+import { recordResults } from "../../src/main/undo/results";
+import { type ActionRecord, UndoStore, stateOf } from "../../src/main/undo/store";
+import { Undoer, agentNotes, redoNote, undoNote } from "../../src/main/undo/undoer";
 import { playClock, playProgress } from "../../src/shared/playback";
-import type { ToolEvent } from "../../src/shared/types";
+import type { ToolEvent, UndoResult } from "../../src/shared/types";
+import { turnActions } from "../../src/shared/undo";
+import { tmpdir } from "./helpers";
+
+process.env.AUDIAL_TEST_HOME = tmpdir();
 
 class StubLive {
   calls: [string, any][] = [];
   open: string | null = null;
   seq = 0;
-  undoError: { code: string } | null = null;
   hold: Promise<void> | null = null; // turn.end waits for this (Live answering slowly)
+  split = false; // an idle gap closed the turn's undo step in Live and opened another
   async call(op: string, args: any = {}) {
     this.calls.push([op, args]);
     if (op === "turn.end") {
       if (this.hold) await this.hold;
       const id = this.open; this.open = null;
-      return id ? { id, changed: true, writes: 1 } : { id: null, changed: false, writes: 0 };
+      return id ? { id, ids: this.split ? ["t0", id] : [id], changed: true, writes: 1 } : { id: null, changed: false, writes: 0 };
     }
-    if (op === "turn.undo") { if (this.undoError) throw Object.assign(new Error("no"), this.undoError); return { id: args.id, undone: true }; }
     return null;
   }
   write() { if (!this.open) this.open = `t${++this.seq}`; }
@@ -25,14 +33,61 @@ class StubLive {
 let live: StubLive;
 let tracker: TurnTracker;
 let ended: string[];
+// The set's history, as the app keeps it: the tool server's records, and the app's Undoer telling the agent each undo.
+let store: UndoStore;
+let work: string;
+let undoer: Undoer;
+let undoneOrder: string[];
 const ev = (call: number, phase: "start" | "end", tool = "create_tracks", extra: Partial<ToolEvent> = {}): ToolEvent =>
   ({ type: "tool", phase, call, tool, title: tool === "create_tracks" ? "Create tracks" : tool, kind: tool.startsWith("get") ? "read" : "write", ts: 1000 + call, ...extra });
 
 beforeEach(() => {
   live = new StubLive();
   ended = [];
-  tracker = new TurnTracker({ live, agent: () => "claude", onTurnEnded: (t) => { ended.push(t.id); } });
+  // A reply's own records make it a turn (app.ts: the set's history has one carrying its id, not an undo's).
+  tracker = new TurnTracker({ live, agent: () => "claude", onTurnEnded: (t) => { ended.push(t.id); },
+    recorded: (h) => undoer.entries().some((e) => e.turn === h && !e.undoOf) });
+  store = new UndoStore(tmpdir("afl-undo-"));
+  work = tmpdir("afl-work-");
+  undoneOrder = [];
+  const tell = agentNotes(store, tracker);
+  undoer = new Undoer(store, null, (rec) => { undoneOrder.push(rec.id); tell(rec); });
 });
+
+/** Tool call `call` in the open turn wrote `after` over `name` in the work folder: recorded the way the tool server
+ * records it (a kept copy, then the record), and logged with the record's id. Later calls are newer. */
+function wrote(call: number, name: string, after: string, title = "Export MIDI"): ActionRecord {
+  const p = path.join(work, name);
+  if (!fs.existsSync(p)) fs.writeFileSync(p, `${name} before`);
+  tracker.onToolEvent(ev(call, "start", "export_midi", { title }));
+  const id = store.newId();
+  const before = store.keep(p, id);
+  fs.writeFileSync(p, after);
+  const rec: ActionRecord = { v: 1, id, at: Date.now() - 60_000 + call * 1000, status: "done", source: "audial-live", tool: "export_midi",
+    title, turn: null, call, files: [{ path: p, before, after: stateOf(p) }], live: [], irreversible: [], undone: null, undoOf: null };
+  store.write(rec);
+  tracker.onToolEvent(ev(call, "end", "export_midi", { ok: true, ms: 3, title, undo: { id, files: 1, live: 0 } }));
+  return rec;
+}
+const text = (r: ActionRecord) => fs.readFileSync(r.files[0].path, "utf8");
+/** The assistant's own command, during the reply recorded under `turn`, made `name` in the work folder (undo/steps.ts). */
+function ranCommand(turn: string, name: string, at = Date.now() - 30_000): ActionRecord {
+  const p = path.join(work, name);
+  const id = store.newId();
+  fs.writeFileSync(p, `${name} by the command`);
+  const rec: ActionRecord = { v: 1, id, at, status: "done", source: "claude", tool: "Bash", title: `Run a command: make ${name}`, turn,
+    files: [{ path: p, before: { exists: false }, after: stateOf(p) }], live: [] };
+  store.write(rec);
+  return rec;
+}
+/** An Audial run during the reply recorded under `turn` downloaded a run folder (undo/results.ts). */
+function audialRun(turn: string): ActionRecord {
+  const folder = path.join(work, "results", "stem_split", "2026-12-27_101500_Night_Drive");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "vocals.wav"), "stem");
+  return recordResults(store, [folder], { source: "claude", turn })!;
+}
+const recordOf = (r: UndoResult) => { expect(r).toMatchObject({ ok: true }); return (r as { record: string }).record; };
 
 test("log events build cards grouped by turn", async () => {
   tracker.onToolEvent(ev(1, "start", "create_tracks", { args: { tracks: [{ name: "Bass" }] } }));
@@ -46,7 +101,7 @@ test("log events build cards grouped by turn", async () => {
   await tracker.endTurn("claude", {});
   tracker.onToolEvent(ev(3, "start"));
   expect(tracker.turns).toHaveLength(2);
-  expect(tracker.turns[0]).toMatchObject({ liveTurnId: "t1", changed: true });
+  expect(tracker.turns[0]).toMatchObject({ changed: true });
   expect(ended).toEqual([tracker.turns[0].id]);
 });
 
@@ -81,40 +136,158 @@ test("agent exit ends the open turn", async () => {
   live.write();
   await tracker.agentExited();
   expect(live.calls.map((c) => c[0])).toContain("turn.end");
-  expect(tracker.turns[0].liveTurnId).toBe("t1");
+  expect(tracker.turns[0]).toMatchObject({ changed: true });
 });
 
-test("a Live turn without logged cards is still recorded and undoable", async () => {
+test("a Live turn without logged cards is still recorded", async () => {
   live.write();
   await tracker.endTurn("claude", {});
   expect(tracker.turns).toHaveLength(1);
-  expect(tracker.undoableId()).toBe(tracker.turns[0].id);
+  expect(tracker.turns[0]).toMatchObject({ changed: true, cards: [] });
 });
 
-test("only the newest changed turn is undoable, once", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  tracker.onToolEvent(ev(2, "start")); live.write(); await tracker.endTurn("claude", {});
-  expect(tracker.undoableId()).toBe(tracker.turns[1].id);
-  expect(await tracker.undoLatest()).toEqual({ ok: true });
-  expect(live.calls.at(-1)).toEqual(["turn.undo", { id: "t2" }]);
-  expect(tracker.turns[1].undone).toBe(true);
-  expect(tracker.undoableId()).toBeNull();
+test("undo this turn undoes every action in it, newest first", async () => {
+  const a = wrote(1, "a.mid", "a after", "Export MIDI");
+  tracker.onToolEvent(ev(2, "start", "get_set"));
+  tracker.onToolEvent(ev(2, "end", "get_set", { ok: true })); // a read: nothing to undo
+  const b = wrote(3, "b.mid", "b after", "Save the bass");
+  live.write();
+  const t = tracker.turns[0];
+  // Not while the turn is still going.
+  expect(await tracker.undoTurn(t.id, undoer)).toEqual({ ok: false, message: "Wait until the assistant has finished, then undo." });
+  await tracker.endTurn("claude", {});
+  const asked: string[][] = [];
+  recordOf(await tracker.undoTurn(t.id, { entries: () => undoer.entries(), undoTurn: (ids, force) => { asked.push(ids); return undoer.undoTurn(ids, force); } }));
+  // The turn's cards' history ids, newest first, and History undid them in that order.
+  expect(asked).toEqual([[b.id, a.id]]);
+  expect(undoneOrder).toEqual([b.id, a.id]);
+  expect([text(a), text(b)]).toEqual(["a.mid before", "b.mid before"]);
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [], undone: 2, total: 2 });
+  // One undo system: Live's own undo step for the turn is never undone from the app (Live keeps grouping it).
+  expect(live.calls.map((c) => c[0])).not.toContain("turn.undo");
+  // Nothing is left, and a turn the app no longer lists isn't found.
+  expect(await tracker.undoTurn(t.id, undoer)).toEqual({ ok: false, message: "Nothing in this turn is left to undo." });
+  expect(await tracker.undoTurn("turn-99", undoer)).toEqual({ ok: false, message: "That turn isn't listed any more." });
+  // A turn that changed nothing Assist recorded has nothing to undo; without the set's history, nothing is undone.
+  tracker.onToolEvent(ev(4, "start", "get_set")); live.write(); await tracker.endTurn("claude", {});
+  expect(await tracker.undoTurn(tracker.turns[1].id, undoer)).toEqual({ ok: false, message: "Nothing in this turn can be undone." });
+  expect(await tracker.undoTurn(t.id, null)).toEqual({ ok: false, message: "This set's history isn't open, so nothing was undone." });
 });
 
-test("nothing is undoable while a turn is running", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  tracker.onToolEvent(ev(2, "start"));
-  expect(tracker.undoableId()).toBeNull();
+test("undo this turn undoes every action recorded during the reply, newest first: Live tools, commands and Audial's results", async () => {
+  const live1 = wrote(1, "a.mid", "a after"); // a Live tool's call: its card
+  const command = ranCommand("reply-1", "mix.wav"); // the assistant's own command, recorded under the reply's id
+  const results = audialRun("reply-1"); // what an Audial run downloaded during the reply
+  const other = ranCommand("reply-2", "next.wav"); // the next reply's: not this turn's
+  live.write();
+  await tracker.endTurn("claude", {}, null, { history: "reply-1" });
+  const t = tracker.turns[0];
+  expect(t.history).toBe("reply-1");
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [results.id, command.id, live1.id], undone: 0, total: 3 });
+  const asked: string[][] = [];
+  recordOf(await tracker.undoTurn(t.id, { entries: () => undoer.entries(), undoTurn: (ids, f) => { asked.push(ids); return undoer.undoTurn(ids, f); } }));
+  expect(asked).toEqual([[results.id, command.id, live1.id]]);
+  expect(undoneOrder).toEqual([results.id, command.id, live1.id]);
+  expect(fs.existsSync(results.files[0].path)).toBe(false); // the run folder went into History
+  expect(fs.existsSync(command.files[0].path)).toBe(false);
+  expect(text(live1)).toBe("a.mid before");
+  expect(fs.existsSync(other.files[0].path)).toBe(true);
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [], undone: 3, total: 3 });
+  // The next message names all three, by their titles in History.
+  expect(tracker.takeUndoNote("claude")).toBe([results, command, live1].map(undoNote).join("\n"));
 });
 
-test("undo maps Live's refusals to plain messages", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  live.undoError = { code: "EDITED" };
-  expect(await tracker.undoLatest()).toEqual({ ok: false, message: "You've changed the set since this turn. Use Live's Undo (⌘Z) instead." });
-  live.undoError = { code: "NO_CHANGES" };
-  expect(await tracker.undoLatest()).toEqual({ ok: false, message: "That turn didn't change the set." });
-  live.undoError = { code: "TURN_OPEN" };
-  expect(await tracker.undoLatest()).toEqual({ ok: false, message: "Wait for the assistant to finish." });
+test("a reply that only changed files gets a turn of its own, with Undo this turn", async () => {
+  const command = ranCommand("reply-3", "mix.wav");
+  // No Live tool ran, so Live has no turn: the reply's records still make one.
+  expect(await tracker.endTurn("claude", {}, null, { history: "reply-3" })).toMatchObject({ history: "reply-3", cards: [], changed: false });
+  const t = tracker.turns[0];
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [command.id], undone: 0, total: 1 });
+  recordOf(await tracker.undoTurn(t.id, undoer));
+  expect(fs.existsSync(command.files[0].path)).toBe(false);
+  // A reply that changed nothing and wasn't recorded makes no turn.
+  expect(await tracker.endTurn("claude", {})).toBeNull();
+  expect(tracker.turns).toHaveLength(1);
+});
+
+test("a reply that recorded nothing makes no turn, though it carries an id; one that ran a Live tool still does", async () => {
+  // Every chat reply carries the id its records would have: one that only talked (or only read) has none in History.
+  expect(await tracker.endTurn("claude", {}, null, { history: "reply-5" })).toBeNull();
+  expect(await tracker.endTurn("claude", {}, null, { history: "reply-6", late: true })).toBeNull(); // Esc'd, in the terminal
+  expect(tracker.turns).toHaveLength(0);
+  expect(ended).toEqual([]); // so no status check or read of the set follows it either
+  // An undo carrying the id isn't the reply's own record.
+  store.write({ v: 1, id: store.newId(), at: Date.now(), status: "done", source: "assist", tool: "undo", title: "Undo", turn: "reply-7",
+    files: [{ path: path.join(work, "x"), before: { exists: false }, after: { exists: false } }], live: [], undoOf: "a-1700000000000-aaaaaa" });
+  expect(await tracker.endTurn("claude", {}, null, { history: "reply-7" })).toBeNull();
+  // A Live tool's call is a turn whether anything was recorded or not.
+  tracker.onToolEvent(ev(1, "start", "get_set"));
+  expect(await tracker.endTurn("claude", {}, null, { history: "reply-8" })).toMatchObject({ history: "reply-8" });
+  ranCommand("reply-9", "mix.wav");
+  expect(await tracker.endTurn("claude", {}, null, { history: "reply-9" })).toMatchObject({ history: "reply-9", cards: [] });
+  expect(tracker.turns.map((t) => t.history)).toEqual(["reply-8", "reply-9"]);
+});
+
+test("a reply cut off by the assistant's exit keeps its records in its turn", async () => {
+  tracker.onToolEvent(ev(1, "start", "set_tracks"));
+  live.write();
+  await tracker.agentExited("reply-4");
+  expect(tracker.turns[0]).toMatchObject({ history: "reply-4", endedAt: expect.any(Number) });
+  await tracker.agentExited(); // nothing open, nothing recorded: no turn
+  expect(tracker.turns).toHaveLength(1);
+});
+
+test("a split turn can be undone action by action", async () => {
+  const a = wrote(1, "a.mid", "a after");
+  const b = wrote(2, "b.mid", "b after", "Save the bass");
+  const c = wrote(3, "c.mid", "c after", "Save the lead");
+  live.split = true; // Live split the turn into two undo steps (the assistant paused): History doesn't mind
+  live.write();
+  await tracker.endTurn("claude", {});
+  const t = tracker.turns[0];
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [c.id, b.id, a.id], undone: 0, total: 3 });
+  // The user changed b.mid since: Undo this turn undoes the newest, then stops at b and says what changed.
+  fs.writeFileSync(b.files[0].path, "b, the user's edit");
+  const r = await tracker.undoTurn(t.id, undoer);
+  expect(r).toEqual({ ok: false, conflicts: [{ kind: "file", what: b.files[0].path, why: expect.stringContaining("changed") }], stoppedAt: "Save the bass" });
+  expect([text(a), text(b), text(c)]).toEqual(["a after", "b, the user's edit", "c.mid before"]);
+  // Split: part undone, the rest left to undo one action at a time (each card's own Undo).
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [b.id, a.id], undone: 1, total: 3 });
+  recordOf(await undoer.undo(a.id));
+  expect(await undoer.undo(b.id)).toMatchObject({ ok: false, conflicts: [{ what: b.files[0].path }] });
+  recordOf(await undoer.undo(b.id, true)); // Undo anyway
+  expect([text(a), text(b), text(c)]).toEqual(["a.mid before", "b.mid before", "c.mid before"]);
+  expect(turnActions(t, undoer.entries())).toEqual({ left: [], undone: 3, total: 3 });
+  // A card whose record isn't in History (an action changed nothing), and one removed for good, don't count.
+  tracker.onToolEvent(ev(4, "start", "export_midi"));
+  tracker.onToolEvent(ev(4, "end", "export_midi", { ok: true, undo: { id: "a-1766707200000-000000", files: 1, live: 0 } }));
+  const d = wrote(5, "d.mid", "d after");
+  store.write({ ...store.get(d.id)!, purged: true });
+  live.write();
+  await tracker.endTurn("claude", {});
+  expect(turnActions(tracker.turns[1], undoer.entries())).toEqual({ left: [], undone: 0, total: 1 });
+});
+
+test("the next message names what the user undid or redid since the agent's last one, by History title, once", async () => {
+  const a = wrote(1, "a.mid", "a after", "Export MIDI");
+  const b = wrote(2, "b.mid", "b after", "Save the bass");
+  live.write();
+  await tracker.endTurn("claude", {});
+  expect(tracker.takeUndoNote("claude")).toBeNull();
+  recordOf(await tracker.undoTurn(tracker.turns[0].id, undoer));
+  expect(tracker.peekUndoNote("codex")).toBeNull(); // only the assistant that's running hears it
+  expect(tracker.takeUndoNote("claude")).toBe([undoNote(b), undoNote(a)].join("\n"));
+  expect(undoNote(b)).toBe(`[Audial Assist] The user undid "Save the bass" from the app and it's back as it was. Don't do it again unless they ask.`);
+  expect(tracker.takeUndoNote("claude")).toBeNull();
+  // Redo from History: the next message says it's back.
+  const undoOfA = undoer.entries().find((e) => e.undoOf === a.id)!.id;
+  recordOf(await undoer.undo(undoOfA));
+  expect(tracker.takeUndoNote("claude")).toBe(redoNote(a));
+  // A refused undo tells the agent nothing.
+  fs.writeFileSync(b.files[0].path, "b, the user's edit");
+  const redoB = undoer.entries().find((e) => e.undoOf === b.id)!.id;
+  expect(await undoer.undo(redoB)).toMatchObject({ ok: false });
+  expect(tracker.takeUndoNote("claude")).toBeNull();
 });
 
 test("a tool's end event that arrives after the turn ended updates its card, not a new turn", async () => {
@@ -142,42 +315,20 @@ test("a tool call that starts while Live is still ending the turn belongs to the
   await ending;
   expect(tracker.turns).toHaveLength(2);
   expect(tracker.turns[0].cards.map((c) => c.tool)).toEqual(["create_tracks"]);
-  expect(tracker.turns[0].liveTurnId).toBe("t1");
+  expect(tracker.turns[0]).toMatchObject({ changed: true });
   expect(tracker.turns[1].cards.map((c) => c.tool)).toEqual(["set_tracks"]);
-  expect(tracker.turns[1].endedAt).toBeUndefined();
-  expect(tracker.undoableId()).toBeNull(); // the next turn is running
+  expect(tracker.turns[1].endedAt).toBeUndefined(); // the next turn is running
 });
 
 test("reset forgets every turn (another set opened)", async () => {
   tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
   let changed = 0;
   tracker.on("changed", () => changed++);
+  tracker.setActionNote("a-1", { kind: "undo", text: "undid A" });
   tracker.reset();
   expect(tracker.turns).toEqual([]);
-  expect(tracker.undoableId()).toBeNull();
+  expect(tracker.peekUndoNote("claude")).toBeNull(); // the notes were about the other set
   expect(changed).toBe(1);
-});
-
-test("after Live restarts, earlier turns can no longer be undone from the app", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  tracker.forgetLiveTurns();
-  expect(tracker.turns).toHaveLength(1);
-  expect(tracker.undoableId()).toBeNull();
-});
-
-test("after Undo this turn, the agent is told once", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  expect(tracker.takeUndoNote("claude")).toBeNull();
-  await tracker.undoLatest();
-  expect(tracker.takeUndoNote("claude")).toMatch(/undid your last turn/);
-  expect(tracker.takeUndoNote("claude")).toBeNull();
-});
-
-test("a refused undo tells the agent nothing", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  live.undoError = { code: "EDITED" };
-  await tracker.undoLatest();
-  expect(tracker.takeUndoNote("claude")).toBeNull();
 });
 
 test("playing tools carry the bars Live will play", () => {
@@ -238,14 +389,6 @@ test("a late end from a call the app no longer lists opens no turn", () => {
   tracker.reset();
   tracker.onToolEvent(ev(1, "end", "create_tracks", { ok: true }));
   expect(tracker.turns).toEqual([]);
-  expect(tracker.undoableId()).toBeNull();
-});
-
-test("the undo note goes only to the agent whose turn was undone", async () => {
-  tracker.onToolEvent(ev(1, "start")); live.write(); await tracker.endTurn("claude", {});
-  await tracker.undoLatest();
-  expect(tracker.takeUndoNote("codex")).toBeNull();
-  expect(tracker.takeUndoNote("claude")).toMatch(/undid your last turn/);
 });
 
 test("settled() waits for turn ends in flight, including what runs when a turn ends", async () => {
@@ -292,4 +435,45 @@ test("inTurn: a turn is open in Live from the first tool call until the turn end
   expect(tracker.inTurn).toBe(true); // the turn goes on until the agent's turn ends
   await tracker.endTurn("claude", {});
   expect(tracker.inTurn).toBe(false);
+});
+
+test("an end event with undo sets the card's undoId", () => {
+  tracker.onToolEvent(ev(1, "start", "export_midi"));
+  tracker.onToolEvent(ev(1, "end", "export_midi", { ok: true, undo: { id: "a-1766707200000-3f9c2a", files: 1, live: 0 } }));
+  // A failed call that changed something is undoable too; a call that changed nothing has no record.
+  tracker.onToolEvent(ev(2, "start", "export_audio"));
+  tracker.onToolEvent(ev(2, "end", "export_audio", { ok: false, error: "disk full", undo: { id: "a-1766707200001-3f9c2b", files: 1, live: 0 } }));
+  tracker.onToolEvent(ev(3, "start", "set_tracks"));
+  tracker.onToolEvent(ev(3, "end", "set_tracks", { ok: true }));
+  const [a, b, c] = tracker.turns[0].cards;
+  expect(a.undoId).toBe("a-1766707200000-3f9c2a");
+  expect(b).toMatchObject({ status: "error", undoId: "a-1766707200001-3f9c2b" });
+  expect(c.undoId).toBeUndefined();
+});
+
+test("notes about actions wait by action id until the agent's next prompt takes them", async () => {
+  tracker.setActionNote("a-1", { kind: "undo", text: "undid A" });
+  tracker.setActionNote("a-2", { kind: "undo", text: "undid A" }); // another action with the same title keeps its own
+  expect(tracker.actionNote("a-1")).toBe("undo");
+  expect(tracker.peekUndoNote("codex")).toBeNull();
+  expect(tracker.peekUndoNote("claude")).toBe("undid A\nundid A");
+  tracker.setActionNote("a-1", null);
+  expect(tracker.actionNote("a-1")).toBeNull();
+  expect(tracker.peekUndoNote("claude")).toBe("undid A");
+  expect(tracker.takeUndoNote("claude")).toBe("undid A");
+  expect(tracker.takeUndoNote("claude")).toBeNull();
+  expect(tracker.actionNote("a-2")).toBeNull();
+});
+
+test("callRunning: a call with this tool and number has started and not ended, in any turn", async () => {
+  expect(tracker.callRunning("export_midi", 1)).toBe(false);
+  tracker.onToolEvent(ev(1, "start", "export_midi"));
+  tracker.onToolEvent(ev(11, "start", "export_audio"));
+  expect(tracker.callRunning("export_midi", 1)).toBe(true);
+  expect(tracker.callRunning("export_audio", 1)).toBe(false); // another tool
+  expect(tracker.callRunning("export_midi", 11)).toBe(false); // another call
+  await tracker.endTurn("claude", {}); // its end can come after the turn's
+  expect(tracker.callRunning("export_midi", 1)).toBe(true);
+  tracker.onToolEvent(ev(1, "end", "export_midi", { ok: true }));
+  expect(tracker.callRunning("export_midi", 1)).toBe(false);
 });

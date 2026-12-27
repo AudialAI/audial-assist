@@ -2,6 +2,7 @@
 import time
 from collections import deque
 
+from . import ops_keep
 from .dispatch import OpError
 from .lom import _safe_name, _value_for_display, clip_of, encode, find_param, resolve
 
@@ -24,10 +25,15 @@ def _value(p, v):
 
 
 def op_envelope(ctx, a):
-    """action get | set | clear | clear_all | list. Times are beats from the clip start."""
+    """action get | set | clear | clear_all | list. Times are beats from the clip start. While Assist records an
+    action, an envelope the clip had before it isn't changed (its undo can't put one back); one it makes is recorded
+    so its undo can clear it (ops_keep)."""
     clip = clip_of(ctx, a.get("clip"))
     action = a.get("action", "get")
+    act = ops_keep.recording(ctx)
     if action == "clear_all":
+        if act is not None:
+            ops_keep.check_clear_all(ctx, act, clip)
         clip.clear_all_envelopes()
         return None
     if action == "list":
@@ -46,6 +52,8 @@ def op_envelope(ctx, a):
         return {"automated": out}
     p = _param(ctx, a.get("param"))
     if action == "clear":
+        if act is not None:
+            ops_keep.check_envelope(ctx, act, clip, p)
         clip.clear_envelope(p)
         return None
     env = clip.automation_envelope(p)
@@ -66,9 +74,14 @@ def op_envelope(ctx, a):
     points = a.get("points") or []
     if not points:
         raise OpError("BAD_ARGS", "set needs points [[beat, value], ...]")
+    if act is not None and env is not None:
+        ops_keep.check_envelope(ctx, act, clip, p)
     if env is None:
         create = getattr(clip, "create_automation_envelope", None)
-        env = create(p) if create is not None else None
+        if create is not None and act is not None:
+            env = ops_keep.new_envelope(ctx, act, clip, p, create)
+        else:
+            env = create(p) if create is not None else None
     if env is None:
         raise OpError("LIVE_ERROR", "Live gave no envelope for %r on this clip" % _safe_name(p))
     pts = sorted(([float(t), _value(p, v)] for t, v in points), key=lambda x: x[0])

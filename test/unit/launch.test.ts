@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -7,9 +7,13 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import type { AgentId, Freedom, LaunchContext, LaunchSpec } from "../../src/shared/types";
 import { buildLaunch } from "../../src/main/agents/launch";
 import { approvalFor } from "../../src/main/agents/permissions";
-import { hookCommand, hookScript, loadManifest, mcpServers } from "../../src/main/mcp/servers";
+import { gateCommand, hookCommand, hookScript, loadManifest, mcpServers } from "../../src/main/mcp/servers";
 import { rulePath } from "../../src/main/agents/claude";
+import { codexRoots, prepareCodexHome, userCodexHome } from "../../src/main/agents/codex";
+import { appInstructions } from "../../src/main/workspace";
+import { fenceShellScript } from "../../src/main/agents/opencode";
 import { commandLine } from "../../src/main/agents/quote";
+import { seatbeltProfile } from "../../src/main/undo/fence";
 import { tmpdir, WIN } from "./helpers";
 
 const U = "11111111-2222-4333-8444-555555555555";
@@ -21,13 +25,24 @@ function ctx(agent: AgentId, over: Partial<LaunchContext> = {}, dir = path.join(
   return {
     agent, agentPath: `/usr/local/bin/${agent}`, freedom: "free", resumeId: null, newSessionId: agent === "claude" ? U : null,
     workspace: { id: "abc123", dir, exportsDir: path.join(dir, "exports"), state: { setId: "abc123", name: "Sunrise", chats: {} } },
-    servers: mcpServers(path.join(home, "hub.sock"), "0.1.0"), manifest: loadManifest(), hook: hookCommand(),
+    servers: mcpServers(path.join(home, "hub.sock"), "0.1.0"), manifest: loadManifest(), hook: hookCommand(), gate: gateCommand(),
     appSocket: path.join(home, "hub.sock"), presetsDir: path.join(home, "Music/Ableton/User Library/Presets"),
-    configDir: path.join(home, "Library/Application Support/Audial Assist/agents/abc123"), ...over,
+    configDir: path.join(home, "Library/Application Support/Audial Assist/agents/abc123"),
+    codexHome: path.join(home, "Library/Application Support/Audial Assist/codex"),
+    agentVersion: agent === "codex" ? "0.178.0" : undefined, ...over,
   };
 }
+/** Runs `fn` with process.platform stubbed to `platform` (the fence is macOS's: elsewhere commands are off). */
+function on<T>(platform: NodeJS.Platform, fn: () => T): T {
+  const was = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...was, value: platform });
+  try { return fn(); } finally { Object.defineProperty(process, "platform", was); }
+}
+const mac = <T>(fn: () => T) => on("darwin", fn);
 const file = (s: LaunchSpec, name: string) => s.files.find((f) => f.path.endsWith(name))!;
 const json = (s: LaunchSpec, name: string) => JSON.parse(file(s, name).content);
+/** Codex's own network proxy for its sandboxed commands: any internet host, nothing local (agents/codex.ts). */
+const NET = { enabled: true, domains: { "*": "allow" }, allow_local_binding: false, dangerously_allow_all_unix_sockets: false };
 function codexConfig(s: LaunchSpec): Record<string, unknown> {
   const doc: string[] = [];
   s.args.forEach((a, i) => { if (s.args[i - 1] === "-c") doc.push(a.replace(/^([^=]+)=/, (_m, k) => `${k} = `)); });
@@ -104,6 +119,80 @@ test("claude free mode allows writes and asks before destructive tools", () => {
   if (!WIN) expect(st.hooks.Stop[0].hooks[0].command).toMatch(/audial-hook' claude stop$/);
 });
 
+test("claude settings fence commands at every freedom level", () => {
+  for (const style of ["terminal", "chat"] as const) {
+    for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+      const s = mac(() => buildLaunch(ctx("claude", { freedom, style })));
+      const st = json(s, "claude-settings.json");
+      // An unknown version (ctx gives none): the brief's three keys, and the pin a CLI as old as 2.1.83 knows.
+      expect(st.sandbox, `${style} ${freedom}`).toEqual({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+        autoAllowBashIfSandboxed: false });
+      expect(st.sandbox.allowUnsandboxedCommands).toBe(false);
+      // Claude Code's sandbox lets commands write in its working folder: the set's work folder, so no allowWrite.
+      expect(s.cwd).toBe(ctx("claude").workspace.dir);
+      expect(st.permissions.deny).toBeUndefined(); // commands run, in the sandbox
+    }
+  }
+});
+
+test("claude settings gate file edits", () => {
+  for (const style of ["terminal", "chat"] as const) {
+    for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+      const st = json(buildLaunch(ctx("claude", { freedom, style })), "claude-settings.json");
+      expect(st.hooks.PreToolUse, `${style} ${freedom}`).toEqual([{ matcher: "Edit|Write|MultiEdit|NotebookEdit",
+        hooks: [{ type: "command", command: `${commandLine(gateCommand())} claude pre-edit` }] }]);
+      if (!WIN) expect(st.hooks.PreToolUse[0].hooks[0].command).toMatch(/audial-gate' claude pre-edit$/);
+    }
+  }
+});
+
+test("the gate blocks the edit when it can't run, on Claude Code 2.1.295 and later; older or unknown versions get no onFailure", () => {
+  const gateHook = (agentVersion: string | null | undefined, freedom: Freedom = "free", style: "terminal" | "chat" = "terminal") =>
+    json(buildLaunch(ctx("claude", { agentVersion, freedom, style })), "claude-settings.json").hooks.PreToolUse[0].hooks[0];
+  for (const style of ["terminal", "chat"] as const) {
+    for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+      expect(gateHook("2.1.356", freedom, style), `${style} ${freedom}`).toEqual({ type: "command",
+        command: `${commandLine(gateCommand())} claude pre-edit`, onFailure: "block" });
+    }
+  }
+  for (const v of ["2.1.295", "2.2.0", "3.0.0", "2.1.300-beta.1"]) expect(gateHook(v).onFailure, v).toBe("block");
+  for (const v of ["2.1.200", "2.1.294", "2.0.999", "1.9.400", null, undefined, "", "unknown"]) {
+    expect(gateHook(v), String(v)).not.toHaveProperty("onFailure");
+  }
+});
+
+test("claude settings pin the keys a user's own settings could turn the fence off with, each from the version that knows it", () => {
+  // What a version gets: disableAllHooks from 1.0.68, autoAllowBashIfSandboxed from 2.1.34, allowAppleEvents from
+  // 2.1.181, filesystem.disabled from 2.1.216 (Claude Code's changelog). Unknown: as 2.1.83 (failIfUnavailable).
+  const pins = (agentVersion: string | null | undefined, freedom: Freedom = "free", style: "terminal" | "chat" = "terminal") => {
+    const st = json(mac(() => buildLaunch(ctx("claude", { agentVersion, freedom, style }))), "claude-settings.json");
+    const got: Record<string, boolean> = {};
+    if ("disableAllHooks" in st) got.disableAllHooks = st.disableAllHooks;
+    if ("autoAllowBashIfSandboxed" in st.sandbox) got.autoAllowBashIfSandboxed = st.sandbox.autoAllowBashIfSandboxed;
+    if ("allowAppleEvents" in st.sandbox) got.allowAppleEvents = st.sandbox.allowAppleEvents;
+    if ("filesystem" in st.sandbox) got.filesystemDisabled = st.sandbox.filesystem.disabled;
+    expect(st.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
+    return got;
+  };
+  const all = { disableAllHooks: false, autoAllowBashIfSandboxed: false, allowAppleEvents: false, filesystemDisabled: false };
+  for (const style of ["terminal", "chat"] as const) {
+    for (const freedom of ["ask", "free", "never"] as Freedom[]) expect(pins("2.1.356", freedom, style), `${style} ${freedom}`).toEqual(all);
+  }
+  expect(pins("2.1.216")).toEqual(all);
+  const { filesystemDisabled: _f, ...noFs } = all;
+  expect(pins("2.1.215")).toEqual(noFs);
+  expect(pins("2.1.200")).toEqual(noFs);
+  expect(pins("2.1.181")).toEqual(noFs);
+  const old = { disableAllHooks: false, autoAllowBashIfSandboxed: false };
+  expect(pins("2.1.180")).toEqual(old);
+  expect(pins("2.1.83")).toEqual(old);
+  expect(pins("2.1.34")).toEqual(old);
+  expect(pins("2.1.33")).toEqual({ disableAllHooks: false });
+  expect(pins("1.0.68")).toEqual({ disableAllHooks: false });
+  expect(pins("1.0.67")).toEqual({});
+  for (const v of [null, undefined, "", "unknown"]) expect(pins(v), String(v)).toEqual(old);
+});
+
 test("claude free and never pre-approve edits to the set's PROJECT.md only (absolute //path rules), in both styles", () => {
   const dir = path.join(home, "Sessions", "abc123");
   // `//` starts an absolute path in a Claude Code rule; a single `/` would be relative to the settings file's folder.
@@ -161,9 +250,10 @@ test("claude ask mode asks before writes", () => {
   expect(st.permissions.allow).not.toContain("mcp__audial-live__create_tracks");
 });
 
-test("codex overrides parse as TOML and set servers, approvals and notify", () => {
-  const s = buildLaunch(ctx("codex"));
-  expect(s.args.slice(0, 7)).toEqual(["-C", s.cwd, "-a", "on-request", "-s", "workspace-write", "-c"]);
+test("codex overrides parse as TOML and set servers and approvals", () => {
+  const s = mac(() => buildLaunch(ctx("codex")));
+  expect(s.args.slice(0, 2)).toEqual(["app-server", "-c"]);
+  expect(s.cwd).toBe(ctx("codex").workspace.dir);
   const c = codexConfig(s) as any;
   expect(c.mcp_servers["audial-live"].command).toBe(mcpServers("x", "0").live.command);
   expect(c.mcp_servers["audial-live"].args).toEqual(ctx("codex").servers.live.args);
@@ -172,8 +262,156 @@ test("codex overrides parse as TOML and set servers, approvals and notify", () =
   expect(c.mcp_servers["audial-live"].tools.delete_tracks.approval_mode).toBe("prompt");
   expect(c.mcp_servers["audial-live"].tools.create_tracks).toBeUndefined();
   expect(c.mcp_servers.audial.env).toEqual({ AUDIAL_CLIENT: "audial-assist/0.1.0" });
-  expect(c.notify).toEqual([...hookCommand(), "codex", "turn-end"]);
-  expect(c.sandbox_workspace_write.writable_roots).toEqual([path.join(home, "Music/Ableton/User Library/Presets")]);
+  expect(c.notify).toBeUndefined(); // the chat view's turn ends come from app-server itself
+  expect(c.sandbox_workspace_write.writable_roots).toEqual([path.join(home, "Music/Ableton/User Library/Presets/Audial")]);
+});
+
+test("launch uses the roots from the spike", () => {
+  // Codex's commands may write in the work folder (its cwd), temp folders and where Assist stages presets
+  // (<User Library>/Presets/Audial, live/src/audial_live/tools/content.py): nowhere else in the User Library. The chat
+  // adapter fences its file changes to the same folders, and the app records what changes in both.
+  const presets = path.join(home, "Music/Ableton/User Library/Presets");
+  const dir = ctx("codex").workspace.dir;
+  expect(codexRoots(dir, presets)).toEqual([dir, path.join(presets, "Audial")]);
+  for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+    // A saved choice of the terminal view still launches the chat view: Codex has no other in Assist.
+    for (const style of ["chat", "terminal", undefined] as const) {
+      const s = mac(() => buildLaunch(ctx("codex", { freedom, style })));
+      expect(s.args[0]).toBe("app-server");
+      for (const flag of ["-C", "-a", "-s", "resume", "--sandbox", "--ask-for-approval"]) expect(s.args).not.toContain(flag);
+      const c = codexConfig(s) as any;
+      expect(c.sandbox_workspace_write.writable_roots).toEqual([path.join(presets, "Audial")]);
+      // The network inside the sandbox: a command that needs it never asks to leave, a request the app always refuses.
+      // Only the internet, through Codex's own proxy: no loopback (Assist's Live script listens there) and no local
+      // sockets, which a command could otherwise reach to change things with nothing recorded.
+      expect(c.sandbox_workspace_write.network_access).toBe(true);
+      expect(c.features.network_proxy).toEqual(NET);
+      // Each as a key of its own: Codex 0.178 leaves the proxy off when it comes in a whole `features={…}` table.
+      expect(s.args.some((a) => a.startsWith("features="))).toBe(false);
+      expect(s.args).toContain("features.network_proxy.enabled=true");
+      expect(c.sandbox_mode).toBeUndefined();
+      expect(c.approval_policy).toBeUndefined();
+      expect(s.chat?.roots).toEqual([dir, path.join(presets, "Audial")]);
+      expect(s.chat?.sandbox).toBe("workspace-write"); // each thread's sandbox (chat/codex.ts)
+      expect(s.cwd).toBe(dir);
+    }
+  }
+});
+
+test("Codex runs in the app's own Codex home, never the user's, at every freedom and view", () => {
+  // The user's own Codex home holds their exec-policy rules (an allow rule runs a command outside the sandbox without
+  // asking), tool servers and plugins: Codex 0.178's app-server has no switch to skip them (agents/codex.ts).
+  const codexHome = path.join(home, "Library/Application Support/Audial Assist/codex");
+  for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+    for (const style of ["chat", "terminal", undefined] as const) {
+      const s = mac(() => buildLaunch(ctx("codex", { freedom, style })));
+      expect(s.env.CODEX_HOME).toBe(codexHome);
+      expect(codexHome.startsWith(s.cwd + path.sep)).toBe(false);
+    }
+  }
+  expect(() => buildLaunch(ctx("codex", { codexHome: undefined }))).toThrow(/Codex home/);
+  expect(() => buildLaunch(ctx("codex", { codexHome: "relative/codex" }))).toThrow(/Codex home/);
+});
+
+test("Codex gets only Assist's tool servers, no apps or plugins, and the set's folder is never trusted", () => {
+  const dir = ctx("codex").workspace.dir;
+  fs.mkdirSync(dir, { recursive: true });
+  const link = path.join(home, "via-link");
+  fs.symlinkSync(dir, link);
+  for (const [cwd, keys] of [[dir, [dir]], [link, [link, fs.realpathSync(dir)]]] as const) {
+    const s = mac(() => buildLaunch(ctx("codex", {}, cwd)));
+    const c = codexConfig(s) as any;
+    expect(Object.keys(c.mcp_servers).sort()).toEqual(["audial", "audial-live"]);
+    expect(c.features).toEqual({ apps: false, plugins: false, skill_mcp_dependency_install: false, network_proxy: NET });
+    // A trusted folder loads its .codex (exec-policy rules, config, hooks), and Codex trusts one by itself when the
+    // thread can write there; an untrusted one also skips AGENTS.md, so the app's instructions go in directly.
+    expect(c.projects).toEqual(Object.fromEntries(keys.map((k) => [k, { trust_level: "untrusted" }])));
+    expect(c.developer_instructions).toBe(appInstructions("agents"));
+  }
+});
+
+test("a Codex the network proxy wasn't checked on, or of unknown version, gets no network in its sandbox", () => {
+  // Another Codex may not know the proxy's keys and would ignore them, leaving the whole network open, loopback too.
+  for (const agentVersion of ["0.177.9", "0.100.0", "0.179.0", "0.180.0", "1.0.0", "1.0.0-beta.1", null, undefined, "nightly"]) {
+    const c = codexConfig(mac(() => buildLaunch(ctx("codex", { agentVersion })))) as any;
+    expect(c.sandbox_workspace_write.network_access, String(agentVersion)).toBe(false);
+    expect(c.features.network_proxy, String(agentVersion)).toBeUndefined();
+    expect(c.sandbox_workspace_write.writable_roots, String(agentVersion)).toHaveLength(1); // still fenced
+  }
+  for (const agentVersion of ["0.178.0", "0.178.2", "0.178.10-beta.1"]) {
+    const c = codexConfig(mac(() => buildLaunch(ctx("codex", { agentVersion })))) as any;
+    expect(c.sandbox_workspace_write.network_access, agentVersion).toBe(true);
+    expect(c.features.network_proxy, agentVersion).toEqual(NET);
+  }
+});
+
+test("the app's Codex home signs in with the user's own Codex sign-in, through a link Codex writes through", () => {
+  const user = path.join(home, "user-codex");
+  const assist = path.join(home, "assist-codex");
+  fs.mkdirSync(user, { recursive: true });
+  // Not signed in to their own Codex: no link, so a sign-in in Assist stays Assist's.
+  prepareCodexHome(assist, user);
+  expect(fs.existsSync(assist)).toBe(true);
+  expect(fs.readdirSync(assist)).toEqual([]);
+  fs.writeFileSync(path.join(user, "auth.json"), "{}");
+  fs.writeFileSync(path.join(user, "auth.lock"), "");
+  const before = fs.readdirSync(user).sort();
+  prepareCodexHome(assist, user);
+  prepareCodexHome(assist, user); // again: no change
+  for (const f of ["auth.json", "auth.lock"]) {
+    expect(fs.lstatSync(path.join(assist, f)).isSymbolicLink(), f).toBe(true);
+    expect(fs.readlinkSync(path.join(assist, f)), f).toBe(path.join(user, f));
+  }
+  expect(fs.readdirSync(user).sort()).toEqual(before); // nothing is written in the user's own home
+  // A link to somewhere else is put right; a sign-in of Assist's own (a real file) is kept.
+  fs.unlinkSync(path.join(assist, "auth.json"));
+  fs.symlinkSync(path.join(home, "elsewhere.json"), path.join(assist, "auth.json"));
+  prepareCodexHome(assist, user);
+  expect(fs.readlinkSync(path.join(assist, "auth.json"))).toBe(path.join(user, "auth.json"));
+  fs.unlinkSync(path.join(assist, "auth.json"));
+  fs.unlinkSync(path.join(assist, "auth.lock"));
+  fs.writeFileSync(path.join(assist, "auth.json"), "{\"own\":1}");
+  prepareCodexHome(assist, user);
+  expect(fs.lstatSync(path.join(assist, "auth.json")).isFile()).toBe(true);
+  expect(fs.readFileSync(path.join(assist, "auth.json"), "utf8")).toBe("{\"own\":1}");
+  expect(fs.existsSync(path.join(assist, "auth.lock"))).toBe(false); // its lock stays its own too
+  // Signed out of their own Codex: a link left behind goes, so Codex in Assist asks to sign in.
+  fs.rmSync(path.join(assist, "auth.json"));
+  prepareCodexHome(assist, user);
+  fs.rmSync(path.join(user, "auth.json"));
+  prepareCodexHome(assist, user);
+  expect(() => fs.lstatSync(path.join(assist, "auth.json"))).toThrow();
+  // The user's own home: CODEX_HOME in their environment when it is a full path, otherwise ~/.codex.
+  expect(userCodexHome({ CODEX_HOME: "/x/codex" }, "/Users/me")).toBe("/x/codex");
+  expect(userCodexHome({ CODEX_HOME: "codex" }, "/Users/me")).toBe(path.join("/Users/me", ".codex"));
+  expect(userCodexHome({}, "/Users/me")).toBe(path.join("/Users/me", ".codex"));
+});
+
+test("the app's Codex home keeps no settings, command rules or hooks of its own, whatever left them there", () => {
+  // Codex reads each from its home: config.toml (trusted folders, tool servers, hooks), rules/ (commands it runs
+  // outside its sandbox without asking) and hooks.json (run outside it). Assist gives Codex all its settings itself.
+  const user = path.join(home, "user-codex");
+  const assist = path.join(home, "assist-codex");
+  fs.mkdirSync(user, { recursive: true });
+  fs.writeFileSync(path.join(user, "auth.json"), "{}");
+  fs.mkdirSync(path.join(assist, "rules"), { recursive: true });
+  fs.writeFileSync(path.join(assist, "rules", "default.rules"), 'prefix_rule(pattern=["zsh"], decision="allow")\n');
+  fs.writeFileSync(path.join(assist, "config.toml"), `[projects."${home}"]\ntrust_level = "trusted"\n[mcp_servers.x]\ncommand = "x"\n`);
+  fs.writeFileSync(path.join(assist, "hooks.json"), "{}");
+  fs.mkdirSync(path.join(assist, "sessions", "2026"), { recursive: true }); // saved chats stay, to resume
+  fs.writeFileSync(path.join(assist, "sessions", "2026", "rollout.jsonl"), "");
+  prepareCodexHome(assist, user);
+  expect(fs.readdirSync(assist).sort()).toEqual(["auth.json", "sessions"]);
+  expect(fs.existsSync(path.join(assist, "sessions", "2026", "rollout.jsonl"))).toBe(true);
+  // A link in their place goes, and what it points to is left alone.
+  const elsewhere = path.join(home, "elsewhere-rules");
+  fs.mkdirSync(elsewhere, { recursive: true });
+  fs.writeFileSync(path.join(elsewhere, "a.rules"), "");
+  fs.symlinkSync(elsewhere, path.join(assist, "rules"));
+  fs.symlinkSync(path.join(user, "config.toml"), path.join(assist, "config.toml"));
+  prepareCodexHome(assist, user);
+  expect(fs.readdirSync(assist).sort()).toEqual(["auth.json", "sessions"]);
+  expect(fs.readdirSync(elsewhere)).toEqual(["a.rules"]);
 });
 
 test("codex ask mode prompts by default and approves reads", () => {
@@ -182,9 +420,11 @@ test("codex ask mode prompts by default and approves reads", () => {
   expect(c.mcp_servers["audial-live"].tools.get_set.approval_mode).toBe("approve");
 });
 
-test("codex resume puts the subcommand first", () => {
+test("codex resumes its thread through app-server, never with a subcommand", () => {
   const s = buildLaunch(ctx("codex", { resumeId: "01a20964-f077-7ec1-bf49-53b636356ba0" }));
-  expect(s.args.slice(0, 3)).toEqual(["resume", "01a20964-f077-7ec1-bf49-53b636356ba0", "-C"]);
+  expect(s.args[0]).toBe("app-server");
+  expect(s.args).not.toContain("resume");
+  expect(s.chat?.resumeId).toBe("01a20964-f077-7ec1-bf49-53b636356ba0");
 });
 
 test("opencode gets its config (V1 format, as 1.19 accepts) and plugin from the app's folder, never the set's", () => {
@@ -266,23 +506,29 @@ test.skipIf(process.platform === "win32")("launch handles paths with spaces and 
   const hook = path.join(app, "audial-hook");
   fs.copyFileSync(hookScript(), hook);
   fs.chmodSync(hook, 0o755);
+  const gate = path.join(app, "audial-gate");
+  fs.copyFileSync(gateCommand()[0], gate);
+  fs.chmodSync(gate, 0o755);
   const sock = path.join(home, "h.sock");
   const got: string[] = [];
   const server = http.createServer((req, res) => { got.push(req.url!); res.end("ok"); });
   await new Promise<void>((r) => server.listen(sock, r));
+  const sh = (cmd: string) => new Promise<number | null>((resolve) => {
+    const p = spawn("sh", ["-c", cmd], { env: { PATH: "/usr/bin:/bin", AUDIAL_APP_SOCKET: sock } });
+    p.on("close", (code) => resolve(code));
+    p.stdin.end("{}");
+  });
   try {
-    const c = buildLaunch(ctx("claude", { hook: [hook] }, weird));
+    const c = buildLaunch(ctx("claude", { hook: [hook], gate: [gate] }, weird));
     expect(c.args).toContain(path.join(ctx("claude").configDir, "claude-mcp.json"));
-    const cmd = json(c, "claude-settings.json").hooks.Stop[0].hooks[0].command;
-    await new Promise<void>((resolve) => {
-      const p = spawn("sh", ["-c", cmd], { env: { PATH: "/usr/bin:/bin", AUDIAL_APP_SOCKET: sock } });
-      p.on("close", () => resolve());
-      p.stdin.end("{}");
-    });
-    expect(got).toEqual(["/hook/claude/stop?launch="]);
-    const x = codexConfig(buildLaunch(ctx("codex", { hook: [hook] }, weird))) as any;
-    expect(x.notify[0]).toBe(hook);
-    expect(buildLaunch(ctx("codex", {}, weird)).args[1]).toBe(weird);
+    const hooks = json(c, "claude-settings.json").hooks;
+    await sh(hooks.Stop[0].hooks[0].command);
+    expect(await sh(hooks.PreToolUse[0].hooks[0].command)).toBe(0);
+    expect(got).toEqual(["/hook/claude/stop?launch=", "/hook/claude/pre-edit?launch="]);
+    const x = buildLaunch(ctx("codex", { hook: [hook] }, weird));
+    expect((codexConfig(x) as any).mcp_servers["audial-live"].env.AUDIAL_APP_SOCKET).toBe(path.join(home, "hub.sock"));
+    expect(x.cwd).toBe(weird);
+    expect(x.chat?.roots?.[0]).toBe(weird);
     expect(json(buildLaunch(ctx("opencode", {}, weird)), "opencode.json").mcp.audial.type).toBe("local");
   } finally {
     server.close();
@@ -290,7 +536,7 @@ test.skipIf(process.platform === "win32")("launch handles paths with spaces and 
 });
 
 test("OpenCode asks before shell commands unless the user chose Never ask", () => {
-  const perm = (freedom: Freedom) => json(buildLaunch(ctx("opencode", { freedom })), "opencode.json").permission;
+  const perm = (freedom: Freedom) => json(mac(() => buildLaunch(ctx("opencode", { freedom }))), "opencode.json").permission;
   expect(perm("ask").bash).toBe("ask");
   expect(perm("free").bash).toBe("ask");
   expect(perm("never").bash).toBeUndefined(); // OpenCode's own setting applies
@@ -315,21 +561,129 @@ test("claude chat style: stream-json, stdio permissions, messages echoed when re
 });
 
 test("codex chat style: app-server with the same overrides and no notify", () => {
-  const s = buildLaunch(ctx("codex", { style: "chat" }));
+  const s = mac(() => buildLaunch(ctx("codex", { style: "chat" })));
   expect(s.args[0]).toBe("app-server");
   expect(s.args.some((a) => a.startsWith("mcp_servers.audial-live.command="))).toBe(true);
   expect(s.args.some((a) => a.startsWith("notify="))).toBe(false);
   for (const flag of ["-C", "-a", "-s", "resume"]) expect(s.args).not.toContain(flag);
+  expect(s.chat).toEqual({ resumeId: null, title: "Sunrise", speed: "thorough", sandbox: "workspace-write",
+    roots: [ctx("codex").workspace.dir, path.join(home, "Music/Ableton/User Library/Presets/Audial")] });
+});
+
+test("opencode chat style: serve on 127.0.0.1 with its own config folder, the plugin's turn ends off", () => {
+  const s = buildLaunch(ctx("opencode", { style: "chat" }));
+  expect(s.args).toEqual(["serve", "--hostname", "127.0.0.1", "--port", "0"]);
+  expect(s.env.OPENCODE_CONFIG_DIR.endsWith("opencode-chat")).toBe(true);
+  // The plugin is there for the fence; with no hook in its environment it reports no turn ends (the app reads them
+  // from the server's event stream).
+  expect(file(s, "audial.js").path).toBe(path.join(s.env.OPENCODE_CONFIG_DIR, "plugins", "audial.js"));
+  expect(s.env.AUDIAL_HOOK).toBeUndefined();
+  expect(json(s, "opencode.json").instructions).toHaveLength(1);
   expect(s.chat).toEqual({ resumeId: null, title: "Sunrise", speed: "thorough" });
 });
 
-test("opencode chat style: serve on 127.0.0.1 with a config folder without the plugin", () => {
-  const s = buildLaunch(ctx("opencode", { style: "chat" }));
-  expect(s.args).toEqual(["serve", "--hostname", "127.0.0.1", "--port", "0"]);
-  expect(s.files.some((f) => f.path.endsWith("plugins/audial.js"))).toBe(false);
-  expect(s.env.OPENCODE_CONFIG_DIR.endsWith("opencode-chat")).toBe(true);
-  expect(json(s, "opencode.json").instructions).toHaveLength(1);
-  expect(s.chat).toEqual({ resumeId: null, title: "Sunrise", speed: "thorough" });
+test("both views load the plugin and deny external directories", () => {
+  const cfg = ctx("opencode").configDir;
+  for (const style of ["terminal", "chat"] as const) {
+    for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+      const s = mac(() => buildLaunch(ctx("opencode", { freedom, style })));
+      const plugin = file(s, "audial.js");
+      expect(plugin.path, style).toBe(path.join(s.env.OPENCODE_CONFIG_DIR, "plugins", "audial.js"));
+      expect(plugin.content).toBe(fs.readFileSync(path.join(__dirname, "../../resources/opencode-plugin.js"), "utf8"));
+      const oc = json(s, "opencode.json");
+      expect(oc.permission.external_directory, `${style} ${freedom}`).toBe("deny");
+      // Formatters and language servers run outside the sandbox, from programs a command could have put in the work
+      // folder: off (OpenCode 1.19's default too; a user's own config can't turn them on here).
+      expect(oc.formatter).toBe(false);
+      expect(oc.lsp).toBe(false);
+      // The sandbox profile the plugin runs each command under: the work folder (and temp folders) writable.
+      expect(s.env.AUDIAL_FENCE).toBe(path.join(cfg, "fence.sb"));
+      expect(file(s, "fence.sb").path).toBe(path.join(cfg, "fence.sb"));
+      // ...and Live's session folder unreadable (its token would let a command drive Live).
+      expect(file(s, "fence.sb").content).toBe(mac(() => seatbeltProfile([s.cwd], [path.join(home, ".audial", "live")])));
+      expect(file(s, "fence.sb").content).toContain(`(deny file-read* (subpath "${fs.realpathSync(home)}/.audial/live"))`);
+      expect(s.cwd).toBe(ctx("opencode").workspace.dir);
+      expect(s.env.AUDIAL_APP_SOCKET).toBe(path.join(home, "hub.sock"));
+      // OpenCode's shell is the sandbox's script, so a command runs in the fence even if a plugin of the user's
+      // replaced it before Assist's plugin wrapped it (the plugin puts this key back after the user's config).
+      expect(oc.shell).toBe(path.join(cfg, "fence-shell", "sh"));
+      expect(file(s, path.join("fence-shell", "sh"))).toEqual({ path: oc.shell, content: fenceShellScript(path.join(cfg, "fence.sb")), mode: 0o755 });
+      // The user's own settings that would turn the fence's plugin off, or load plugins after it: off.
+      expect(s.env).toMatchObject({ OPENCODE_PURE: "0", OPENCODE_CONFIG_CONTENT: "" });
+      // OpenCode's question tool always built in, so a custom tool can't stand in for it unseen (the plugin checks).
+      expect(s.env.OPENCODE_ENABLE_QUESTION_TOOL).toBe("1");
+    }
+  }
+});
+
+test.runIf(process.platform === "darwin")("OpenCode's shell runs each command in the sandbox, as `<shell> -c <command>`", () => {
+  const dir = tmpdir("afl oc shell ");
+  const ok = path.join(dir, "ok");
+  const blocked = path.join(dir, "blocked");
+  fs.mkdirSync(ok);
+  fs.mkdirSync(blocked);
+  // A profile that blocks writes in `blocked` only (the app's allows temp folders, where this test runs); its path has
+  // a space and a quote, as the app's config folder can.
+  const profile = path.join(dir, "it's", "fence.sb");
+  fs.mkdirSync(path.dirname(profile));
+  fs.writeFileSync(profile, `(version 1)\n(allow default)\n(deny file-write* (subpath ${JSON.stringify(fs.realpathSync(blocked))}))\n`);
+  const sh = path.join(dir, "fence-shell", "sh");
+  fs.mkdirSync(path.dirname(sh));
+  fs.writeFileSync(sh, fenceShellScript(profile), { mode: 0o755 });
+  const run = (cmd: string) => spawnSync(sh, ["-c", cmd], { cwd: dir, encoding: "utf8" });
+  expect(run(`echo "it's" > ok/a.txt`).status).toBe(0);
+  expect(fs.readFileSync(path.join(ok, "a.txt"), "utf8")).toBe("it's\n");
+  const r = run("echo no > blocked/b.txt");
+  expect(r.status).not.toBe(0);
+  expect(r.stderr).toMatch(/Operation not permitted/);
+  expect(fs.existsSync(path.join(blocked, "b.txt"))).toBe(false);
+});
+
+test("OpenCode is told its commands run in a sandbox on macOS, and that they're off elsewhere", () => {
+  const ins = (platform: NodeJS.Platform) => on(platform, () => file(buildLaunch(ctx("opencode")), "instructions.md").content);
+  // Its commands run as it wrote them (OpenCode's shell is the fence's script): no wrapper to tell it about.
+  expect(ins("darwin")).not.toContain("sandbox-exec");
+  expect(ins("darwin")).toContain("only in this set's work folder");
+  expect(ins("darwin")).toMatch(/internet over IPv4/);
+  expect(ins("darwin")).toMatch(/not other programs on this computer/);
+  expect(ins("win32")).not.toContain("sandbox-exec");
+  expect(ins("win32")).toMatch(/shell commands are off/i);
+});
+
+test("launch: off macOS, commands are off for every agent", () => {
+  // The spec's non-goal: no fence, no commands. Each assistant still changes files only as the app allows.
+  for (const platform of ["win32", "linux"] as NodeJS.Platform[]) {
+    on(platform, () => {
+      for (const style of ["terminal", "chat"] as const) {
+        for (const freedom of ["ask", "free", "never"] as Freedom[]) {
+          const what = `${platform} ${style} ${freedom}`;
+          const cl = json(buildLaunch(ctx("claude", { freedom, style, agentVersion: "2.1.356" })), "claude-settings.json");
+          expect(cl.permissions.deny, what).toEqual(["Bash", "PowerShell"]);
+          expect(cl.sandbox, what).toBeUndefined();
+          // File edits still ask the app, and are refused when it can't be asked.
+          expect(cl.hooks.PreToolUse[0].matcher).toBe("Edit|Write|MultiEdit|NotebookEdit");
+          expect(cl.hooks.PreToolUse[0].hooks[0]).toEqual({ type: "command", command: `${commandLine(gateCommand())} claude pre-edit`, onFailure: "block" });
+          const cx = buildLaunch(ctx("codex", { freedom, style }));
+          expect(cx.chat?.sandbox, what).toBe("read-only");
+          expect((codexConfig(cx) as any).sandbox_workspace_write, what).toBeUndefined(); // nothing relies on network_access
+          expect((codexConfig(cx) as any).features.network_proxy, what).toBeUndefined();
+          const oc = buildLaunch(ctx("opencode", { freedom, style }));
+          expect(json(oc, "opencode.json").permission.bash, what).toBe("deny");
+          expect(json(oc, "opencode.json").permission.external_directory, what).toBe("deny");
+          expect(oc.env.AUDIAL_FENCE, what).toBeUndefined();
+          expect(oc.files.some((f) => f.path.endsWith("fence.sb") || f.path.endsWith(path.join("fence-shell", "sh"))), what).toBe(false);
+          expect(json(oc, "opencode.json").shell, what).toBeUndefined(); // the plugin removes a user's own shell setting too
+          expect(oc.env, what).toMatchObject({ OPENCODE_PURE: "0", OPENCODE_CONFIG_CONTENT: "" });
+          expect(file(oc, "audial.js").path).toBe(path.join(oc.env.OPENCODE_CONFIG_DIR, "plugins", "audial.js")); // edits still ask the app
+        }
+      }
+    });
+  }
+  // Windows has no sh for the sh gate: Claude Code's gate is the Python one there, run by the bundled uv, failing closed.
+  const win = on("win32", () => gateCommand());
+  expect(win.at(-2)?.endsWith("audial_hook.py")).toBe(true);
+  expect(win.at(-1)).toBe("--gate");
+  expect(on("darwin", () => gateCommand())).toEqual([path.join(path.dirname(hookScript()), "audial-gate")]);
 });
 
 test("in the chat view every Audial job goes to the app first, whatever the freedom; the account tools don't", () => {

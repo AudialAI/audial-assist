@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { paths } from "../../src/main/paths";
+import { FENCE_MESSAGE } from "../../src/main/undo/fence";
 import { chatFor, openWorkspace, saveChat, setLastAgent } from "../../src/main/workspace";
 import { tmpdir } from "./helpers";
 
@@ -335,6 +336,30 @@ test("vocals over a beat promises no re-render the assistant can't do", () => {
   expect(notes).toMatch(/re-render[^.]*audialmusic\.ai/);
 });
 
+test("the instructions hold the mashup ask and import_audio's project", () => {
+  const ws = openWorkspace("mashup1", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
+    expect(c).toContain("**Mashups.**");
+    const recipe = c.slice(c.indexOf("**Mashups.**"), c.indexOf("- Upload only the files the user names"));
+    // Asked once, before anything runs, unless the user said how they want it; with which song gives the beat.
+    expect(recipe).toMatch(/hasn't said how they want it, ask first, in one short message \(with which song gives the beat/);
+    expect(recipe).toContain(
+      "\"Do you want it built in your Live set (both songs on new tracks, warped to <beat song>'s tempo, with its " +
+      'sections as locators), or just the audio files?"');
+    // In the set: the mashup as a Live project, then that project brought into the open set.
+    const steps = ["`ableton_project: true`", "`import_audio` with `project: <the result's .als>`"].map((t) => recipe.indexOf(t));
+    expect(steps.every((i) => i >= 0)).toBe(true);
+    expect(steps).toEqual([...steps].sort((a, b) => a - b));
+    expect(recipe).toContain("the tempo change (from → to) and the locators");
+    // Just the files: no project and no import. Live not connected: no question, and the project's path to open.
+    expect(recipe).toContain("Just the files: `mashup` without the project; give the files; don't import.");
+    expect(recipe).toContain(
+      "Live not connected: don't ask; `ableton_project: true`; give the files and the project's path to open.");
+    expect(recipe).not.toContain("import_project");
+  }
+});
+
 test("the instructions no longer say Live has nothing for vocals over a beat", () => {
   const ws = openWorkspace("vocals2", "");
   for (const f of ["CLAUDE.md", "AGENTS.md"]) {
@@ -342,5 +367,31 @@ test("the instructions no longer say Live has nothing for vocals over a beat", (
         expect(c).toContain("Live has nothing for splitting stems, changing a voice, vocals from text, music from text, mashups");
     expect(c).toMatch(/vocals over a beat[^.]*`add_vocals`/);
     expect(c).toContain("Add Vocals");
+  }
+});
+
+test("the instructions carry the fence, the files tool, and that every change can be undone", () => {
+  const ws = openWorkspace("undo1", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
+    expect(c).toContain(FENCE_MESSAGE);
+    expect(c).toMatch(/the files tool \(`files`\) saves \(copies\), moves, renames or removes/i);
+    expect(c).toContain("Every change you make can be undone from Assist's History. Some things can't be undone exactly, so those tools refuse and say why: pass that on.");
+    expect(c).toContain("won't remove or replace the open Live set");
+  }
+});
+
+test("the instructions say deleted tracks and devices are kept, and what's refused while Assist records", () => {
+  const ws = openWorkspace("undo2", "");
+  for (const f of ["CLAUDE.md", "AGENTS.md"]) {
+    const c = fs.readFileSync(path.join(ws.dir, f), "utf8").replace(/\s+/g, " ");
+    // Kept, not deleted: muted or switched off, listed apart, and the user removes them for good from Assist.
+    expect(c).toContain("A track you delete is kept, muted, and a device you delete is kept, switched off");
+    expect(c).toContain("the user can remove them for good from Assist");
+    expect(c).toMatch(/`get_set` lists kept tracks apart, under `kept`/);
+    // Refused while Assist records: what Assist can't put back exactly, and the user can do it in Live.
+    for (const what of ["a clip with automation or warping", "an instrument over another", "automation a clip already has",
+      "Simpler", "the Looper", "a rack variation", "`dev.exec`"]) expect(c).toContain(what);
+    expect(c).toContain("the user can do it in Live");
   }
 });

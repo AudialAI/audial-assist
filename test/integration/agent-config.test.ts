@@ -19,7 +19,9 @@ describe.skipIf(!bins.codex)("codex", () => {
   test("mcp list shows both servers from the -c overrides", () => {
     const over: string[] = [];
     specs.codex.args.forEach((a, i) => { if (specs.codex.args[i - 1] === "-c") over.push("-c", a); });
-    const out = execFileSync(bins.codex!, [...over, "mcp", "list", "--json"], { env, cwd: ws, encoding: "utf8", timeout: 60_000 });
+    // In the launch's env, so in the app's own Codex home (a scratch one here), never the user's.
+    const out = execFileSync(bins.codex!, [...over, "mcp", "list", "--json"], { env: { ...env, ...specs.codex.env }, cwd: ws,
+      encoding: "utf8", timeout: 60_000 });
     const list = JSON.parse(out) as { name: string; transport?: { command?: string } }[];
     const names = list.map((s) => s.name);
     expect(names).toEqual(expect.arrayContaining(["audial-live", "audial"]));

@@ -5,16 +5,31 @@ import sys
 import time
 from collections import deque
 
-from . import lom, ops_browser, ops_dev, ops_env, ops_events, ops_media, ops_mirror, ops_notes, ops_set, ops_turns
+from . import (
+    lom,
+    ops_browser,
+    ops_dev,
+    ops_env,
+    ops_events,
+    ops_keep,
+    ops_media,
+    ops_mirror,
+    ops_notes,
+    ops_set,
+    ops_turns,
+    ops_undo,
+    ops_undo_apply,
+)
 from .dispatch import TICK_BUDGET_S, Dispatcher
 from .server import SocketServer
 
 # Live keeps the surface.py it loaded at start, and a hot reload re-imports only the modules that copy lists, then
-# this one. Modules added since (ops_mirror) are reloaded here, so they never stay at the code first loaded.
-for _late in (ops_mirror,):
+# this one. Modules added since (ops_keep, ops_mirror, ops_undo, ops_undo_apply) are reloaded here, so they never stay at
+# the code first loaded. ops_keep goes first: ops_undo takes names from it, and ops_undo_apply from both.
+for _late in (ops_keep, ops_mirror, ops_undo, ops_undo_apply):
     importlib.reload(_late)
 
-SCRIPT_VERSION = "0.1.11"
+SCRIPT_VERSION = "0.1.12"
 SESSION_PATH = os.path.join(os.path.expanduser("~"), ".audial", "live", "session.json")
 LINGER_S = 0.002  # after a reply, wait up to this long for the client's next request ...
 LINGER_MAX_S = 0.008  # ... for at most this much of each tick in total
@@ -36,7 +51,7 @@ class Core(object):
                                    "linger_max_s": LINGER_MAX_S})
         ops = {}
         for table in (lom.OPS, ops_set.OPS, ops_notes.OPS, ops_browser.OPS, ops_media.OPS, ops_env.OPS, ops_turns.OPS,
-                      ops_events.OPS, ops_mirror.OPS):
+                      ops_events.OPS, ops_mirror.OPS, ops_undo.OPS, ops_undo_apply.OPS):
             ops.update(table)
         ops.update(ops_dev.make(self))
         ops.update(ops_events.make(self))
@@ -64,7 +79,11 @@ class Core(object):
             server._info = self.info
         self.server = server
         self.dispatch.before_write = self._before_write
+        self.dispatch.after_write = self._after_write
         self.ctx.current_client = lambda: self.server.client_of(self.dispatch.cid)
+        # an undo action belongs to the connection that began it, while that one is open (ops_undo)
+        self.ctx.current_cid = lambda: self.dispatch.cid
+        self.ctx.client_of = lambda cid: self.server.client_of(cid)
 
     def _before_write(self, cid, op):
         client = self.server.client_of(cid)
@@ -72,7 +91,25 @@ class Core(object):
             ops_mirror.begin_write(self.ctx, client, op)
         except Exception as e:
             self.log("Audial: mirror: %r" % (e,))
+        try:
+            ops_undo.begin_write(self.ctx, client, op)
+        except Exception as e:
+            self.log("Audial: undo: %r" % (e,))
+        try:  # what the op adds while a browser load is in flight is Assist's, not the item landing
+            ops_keep.begin_write(self.ctx)
+        except Exception as e:
+            self.log("Audial: load: %r" % (e,))
         ops_turns.auto_begin(self.ctx, client, op)
+
+    def _after_write(self, cid, op, ok):
+        try:
+            ops_keep.end_write(self.ctx)
+        except Exception as e:
+            self.log("Audial: load: %r" % (e,))
+        try:  # an undo record counts the writes that resolved nothing in Live
+            ops_undo.end_write(self.ctx, self.server.client_of(cid), op, ok)
+        except Exception as e:
+            self.log("Audial: undo: %r" % (e,))
 
     def start(self):
         return self.server.start()
@@ -211,6 +248,8 @@ class Core(object):
                 except Exception:
                     feats[name] = False
         feats["dev_exec"] = os.path.exists(ops_dev.DEV_EXEC_FLAG)
+        ops = self.dispatch.ops
+        feats["locators"] = "cue.add" in ops and "cue.delete" in ops  # named locators (import_audio's project)
         return {
             "script_version": SCRIPT_VERSION,
             "live_version": live_version,
@@ -244,6 +283,7 @@ class Core(object):
                     break
                 active = self._serve(min(budget, max(left, 0.001)))
             ops_turns.idle_tick(self.ctx, self.clock(), self.dispatch.has_work())
+            ops_keep.tidy_load(self.ctx)  # a browser load that timed out: has it landed since?
             if self.subscribers:
                 self._push()
         except Exception as e:  # never let a bug take down Live's tick

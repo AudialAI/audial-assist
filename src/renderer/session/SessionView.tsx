@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Attached } from "../../shared/attach";
 import { siteLink } from "../../shared/brand";
-import type { AudialStatus, ChatStyle, LiveState, Notice, Settings, Turn } from "../../shared/types";
+import { viewFor, type AudialStatus, type ChatStyle, type LiveState, type Notice, type Settings, type Turn, type UndoEntry } from "../../shared/types";
 import { ChatView } from "../chat/ChatView";
 import { Cards } from "./Cards";
 import { AddFiles, QuickActions } from "./Actions";
@@ -10,6 +10,7 @@ import { audialLine } from "./audial";
 import { AudialCode } from "./AudialCode";
 import { Help, NewChat, SettingsDialog, SwitchAgent } from "./Dialogs";
 import { ExportPanel } from "./Exports";
+import { History } from "./History";
 import { LiveStrip } from "./LiveStrip";
 
 // Whether the side panel is open is this Mac's preference, kept in the window's storage (it may be unavailable).
@@ -28,7 +29,7 @@ export interface Queued { text: string; files: Attached[]; setId: string | null 
 export function SessionView({ settings }: { settings: Settings }) {
   const [live, setLive] = useState<LiveState>({ connected: false });
   const [turns, setTurns] = useState<Turn[]>([]);
-  const [undoable, setUndoable] = useState<string | null>(null);
+  const [history, setHistory] = useState<UndoEntry[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [audial, setAudial] = useState<AudialStatus>({ signedIn: false });
   const [dialog, setDialog] = useState<"new-chat" | "switch" | "help" | "settings" | null>(null);
@@ -38,7 +39,7 @@ export function SessionView({ settings }: { settings: Settings }) {
     setFiles((cur) => [...cur, ...more.filter((m) => !cur.some((c) => c.path === m.path))]);
   }, []);
   // Chat or terminal: the running assistant's style (it falls back to the terminal when the chat can't start).
-  const [style, setStyle] = useState<ChatStyle>(settings.chatStyle);
+  const [style, setStyle] = useState<ChatStyle>(viewFor(settings.agent, settings.chatStyle));
   const [draft, setDraft] = useState("");
   // A message sent while the assistant starts (ChatView sends it once it's ready). Kept here, not in ChatView, so it
   // isn't lost when the chat can't start and the terminal takes its place.
@@ -55,10 +56,12 @@ export function SessionView({ settings }: { settings: Settings }) {
     void window.audial.liveState().then(setLive);
     void window.audial.audialStatus().then(setAudial);
     void window.audial.notices().then(setNotices);
-    void window.audial.turns().then((t) => { setTurns(t.turns); setUndoable(t.undoableId); });
+    void window.audial.turns().then((t) => setTurns(t.turns));
+    void window.audial.listUndo().then(setHistory);
     const offs = [
+      window.audial.onUndoChanged(setHistory),
       window.audial.onLiveState(setLive),
-      window.audial.onTurns((t, u) => { setTurns(t); setUndoable(u); }),
+      window.audial.onTurns(setTurns),
       window.audial.onNotices(setNotices),
       window.audial.onAudialStatus(setAudial),
     ];
@@ -122,11 +125,16 @@ export function SessionView({ settings }: { settings: Settings }) {
             </section>
             <section>
               <h4>What changed</h4>
-              <Cards turns={turns} undoableId={undoable} live={live} />
+              <Cards turns={turns} live={live} history={history} />
+            </section>
+            <section>
+              <h4>History</h4>
+              <History entries={history} turns={turns} live={live.connected ? `connected:${live.set_id ?? ""}` : "disconnected"} />
             </section>
             <section>
               <h4>Exports</h4>
-              <ExportPanel refreshKey={turns.length} />
+              {/* the newest turn and its end: the count stops changing once the list holds its most */}
+              <ExportPanel refreshKey={`${turns.at(-1)?.id ?? ""}:${turns.at(-1)?.endedAt ?? ""}`} />
             </section>
           </aside>
         </div>

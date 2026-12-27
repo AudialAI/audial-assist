@@ -12,8 +12,13 @@ export interface HubHandlers {
 
 export interface Hub { path: string; close(): Promise<void> }
 
-const HOOKS: Record<AgentId, string[]> = { claude: ["prompt", "stop"], codex: ["turn-end"], opencode: ["turn-end"] };
+// pre-edit: the fence's gate before a file edit, which fails closed: Claude Code's (hooks/audial-gate) and OpenCode's
+// (its plugin, resources/opencode-plugin.js).
+const HOOKS: Record<AgentId, string[]> = { claude: ["prompt", "stop", "pre-edit"], codex: ["turn-end"], opencode: ["turn-end", "pre-edit"] };
 const MAX_BODY = 1 << 20;
+/** A file edit carries the file's new text, which can be longer than any other hook's body: the gate needs its path. */
+const MAX_EDIT_BODY = 64 << 20;
+const PRE_EDIT = new Set(["/hook/claude/pre-edit", "/hook/opencode/pre-edit"]);
 
 /** What a turn end needs from a body cut off at MAX_BODY (a long last message, say): the chat id. */
 function salvage(body: string): Record<string, string> {
@@ -41,16 +46,19 @@ export async function startHub(socketPath: string, h: HubHandlers): Promise<Hub>
   const pipe = isPipe(socketPath);
   if (!pipe) { try { fs.unlinkSync(socketPath); } catch { /* none */ } }
   const server = http.createServer((req, res) => {
-    let body = "";
+    const chunks: Buffer[] = []; // decoded once at the end: a character split between chunks stays whole
     let size = 0;
-    req.on("data", (d: Buffer) => { size += d.length; if (size <= MAX_BODY) body += d.toString("utf8"); });
+    const gate = PRE_EDIT.has((req.url || "").split("?")[0]);
+    const max = gate ? MAX_EDIT_BODY : MAX_BODY;
+    req.on("data", (d: Buffer) => { size += d.length; if (size <= max) chunks.push(d); });
     req.on("end", async () => {
+      const body = Buffer.concat(chunks).toString("utf8");
       const send = (status: number, text = "") => {
         res.writeHead(status, { "content-type": "text/plain; charset=utf-8", "content-length": Buffer.byteLength(text) });
         res.end(text);
       };
       if (req.method !== "POST") return send(404);
-      const over = size > MAX_BODY;
+      const over = size > max;
       if ((req.url || "").split("?")[0] === "/log") {
         if (over) return send(413);
         const e = parse(body);
@@ -63,10 +71,11 @@ export async function startHub(socketPath: string, h: HubHandlers): Promise<Hub>
       const agent = m?.[1] as AgentId | undefined;
       if (!m || !agent || !HOOKS[agent]?.includes(m[2])) return send(404);
       try {
-        // An oversized turn end still ends the turn (and keeps its chat id); losing it would merge two turns.
-        send(200, (await h.onHook(agent, m[2], over ? salvage(body) : parse(body), launch)) || "");
+        // An oversized turn end still ends the turn (and keeps its chat id); losing it would merge two turns. An
+        // oversized edit has no path to judge: the app refuses it.
+        send(200, (await h.onHook(agent, m[2], over ? (gate ? {} : salvage(body)) : parse(body), launch)) || "");
       } catch {
-        send(200, "");
+        send(gate ? 500 : 200, ""); // the gate takes an error as a refusal; an empty reply would let the edit go on
       }
     });
   });

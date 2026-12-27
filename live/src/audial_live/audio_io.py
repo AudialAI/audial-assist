@@ -7,6 +7,8 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from audial_live import undo_store
+
 IMPORTABLE = (".wav", ".aif", ".aiff", ".flac", ".mp3", ".ogg", ".m4a", ".mp4", ".aac", ".caf")
 SUBTYPES = {"16": "PCM_16", "24": "PCM_24", "32": "PCM_32", "float": "FLOAT"}
 
@@ -33,6 +35,7 @@ def peak_dbfs(data: np.ndarray) -> float | None:
 
 def write(path: str | Path, data: np.ndarray, sr: int, bit_depth: str = "24") -> dict:
     path = Path(path)
+    undo_store.keep_before_write(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fmt = {".wav": "WAV", ".aif": "AIFF", ".aiff": "AIFF", ".flac": "FLAC"}.get(path.suffix.lower())
     if fmt is None:
@@ -86,6 +89,7 @@ def gapless_wav(src: str | Path) -> Path:
     while True:
         dest = src.with_name(f"{src.stem}.wav" if k == 1 else f"{src.stem} ({k}).wav")
         if not dest.exists():
+            undo_store.keep_before_write(dest)
             sf.write(str(dest), data, sr, format="WAV", subtype="FLOAT")
             return dest
         try:

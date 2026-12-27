@@ -20,6 +20,9 @@ export const AUDIAL_TOOL_PAGES: Record<string, string> = {
   get_lyrics: "lyrics transcription",
 };
 
+/** On the card that asks before one of Audial's jobs runs: what it makes can be undone, the credits it uses can't. */
+export const CREDITS_LINE = "Uses credits. Undo can remove what this makes, but can't give the credits back.";
+
 /** The jobs that use all of an account's free runs instead of one (on a plan they cost 4 credits). */
 export const USES_ALL_FREE_RUNS: ReadonlySet<string> = new Set(["mashup", "add_vocals"]);
 

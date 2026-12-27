@@ -243,7 +243,7 @@ def register(mcp, live):
                     "pitch_classes": {T.NOTE_NAMES[i]: c for i, c in enumerate(pcs) if c}, **T.estimate_key(notes)}
         snap = L.call("set.snapshot", include=["clips"], scenes=False)
         bpb = L.beats_per_bar()
-        tracks = [t for t in snap["tracks"] if t["kind"] != "group"]
+        tracks = [t for t in snap["tracks"] if t["kind"] != "group" and not t.get("kept")]
         song_end = max([c[1] for t in tracks for c in t.get("arrangement", [])] + [0.0])
         if kind == "arrangement":
             return {"tempo": snap["song"]["tempo"], "length_beats": song_end, "length_bars": round(song_end / bpb, 2),

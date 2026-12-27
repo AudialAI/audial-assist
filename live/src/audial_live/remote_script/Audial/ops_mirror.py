@@ -10,6 +10,10 @@ writes resolved are recorded (lom.touch); changes on anything else since the bas
 while the assistant worked, kept as "during" lines for the next message. Then the read becomes the baseline, so the
 assistant's own changes are never reported back to it.
 
+An undo from History changes the set too, and isn't the producer's edit: the app sends mirror.mark with hold before it
+(what changed since the baseline is kept for the next message) and with keep after it (the set as the undo left it
+becomes the baseline, and what was kept stays).
+
 Compared: song settings; tracks (added, deleted, renamed, moved, mute/solo/arm, volume, pan, devices, every device
 knob inside racks two levels deep, automation added/removed/overridden/re-enabled, arrangement and session clips and
 the notes inside MIDI clips); returns, master, scenes (by their own ids) and locators. Values automation is playing
@@ -19,7 +23,7 @@ doesn't expose arrangement automation).
 import re
 from collections import Counter
 
-from . import lom, ops_events
+from . import lom, ops_events, ops_keep
 
 MAX_LINES = 20
 MAX_TRACK_NOTES = 6  # device lines, and clip lines, per track before "and N more"
@@ -34,7 +38,8 @@ DEFAULT_NAME = re.compile(r"^\d+-")
 DEFAULT_RETURN = re.compile(r"^[A-Z]-")
 EPS = 1e-6
 # Write ops that change nothing in the set: they never make the turn's scope unknown.
-NO_CHANGE_OPS = frozenset(("browser.preview", "browser.cache_clear", "observe.add", "observe.remove"))
+NO_CHANGE_OPS = frozenset(("browser.preview", "browser.cache_clear", "observe.add", "observe.remove", "undo.begin",
+                           "undo.end"))
 
 
 def _try(fn, default=None):
@@ -58,7 +63,7 @@ def _r(x):
 
 def _state(ctx):
     st = ctx.cache.setdefault("mirror", {"base": None, "version": 0})
-    for k, v in (("pending", None), ("seq", 0), ("during", [])):
+    for k, v in (("pending", None), ("seq", 0), ("during", []), ("since", [])):
         st.setdefault(k, v)
     return st
 
@@ -155,7 +160,9 @@ def _read(ctx):
     budget = {"clips": MAX_NOTE_CLIPS, "params": MAX_PARAMS, "skipped_clips": 0, "skipped_devices": 0}
     scenes = [(reg.ref(s), lom._safe_name(s)) for s in _try(lambda: list(song.scenes), [])]
     scene_refs = [r for r, _n in scenes]
-    tracks = [_track(ctx, t, i, scene_refs, budget) for i, t in enumerate(_try(lambda: list(song.tracks), []))]
+    skip = ops_keep.parked(ctx)  # Assist's scratch track, left for a plug-in still loading: not the producer's
+    tracks = [_track(ctx, t, i, scene_refs, budget) for i, t in enumerate(_try(lambda: list(song.tracks), []))
+              if reg._key(t) not in skip]
     returns = [_track(ctx, t, i, [], budget, kind="return") for i, t in enumerate(_try(lambda: list(song.return_tracks), []))]
     master = _try(lambda: song.master_track)
     tempo = _try(lambda: master.mixer_device.song_tempo)
@@ -555,11 +562,26 @@ def _baseline(st, now):
 # ---- ops --------------------------------------------------------------------------------------------------------
 
 def op_mark(ctx, a):
+    """The set as it is now is the baseline, and nothing is left to be said (a new chat). Around an undo from History
+    instead: hold, before it changes the set, keeps what changed since the baseline to be said (as mirror.changes
+    would say it mid-turn: the producer's, made while the assistant worked, or since its last reply), and keep,
+    after it, takes the set as the undo left it without dropping anything kept. The turn's touches stay with both."""
     st = _state(ctx)
-    st["base"] = _read(ctx)
+    now = _read(ctx)
+    base = _baseline(st, now) if a.get("hold") else None
+    if base is not None:
+        _forget_gone(ctx, base, now)
+        touch = _touch(ctx)
+        if touch["wrote"]:
+            st["during"] = st["during"] + _untouched(ctx, base, now, touch)
+        else:
+            st["since"] = st["since"] + diff(base, now)
+    st["base"] = now
     st["pending"] = None  # a read from before this mark must not replace it
-    st["during"] = []
-    _reset_touch(ctx)
+    if not (a.get("hold") or a.get("keep")):
+        st["during"] = []
+        st["since"] = []
+        _reset_touch(ctx)
     return {"version": st["version"], "tracks": len(st["base"]["tracks"])}
 
 
@@ -576,11 +598,13 @@ def op_changes(ctx, a):
         lines = diff(base, now)
     if base is not None:
         _forget_gone(ctx, base, now)
+        lines = st["since"] + lines  # kept before an undo changed the set (op_mark hold)
     out = {"baseline": base is not None, "version": st["version"], "during": _capped(list(st["during"]))}
     if a.get("mark", True):
         st["base"] = now
         st["pending"] = None
         st["during"] = []
+        st["since"] = []
         _reset_touch(ctx)
         if lines:
             st["version"] += 1
@@ -603,6 +627,7 @@ def op_accept(ctx, a):
     st["base"] = p["read"]
     st["pending"] = None
     st["during"] = []
+    st["since"] = []
     _reset_touch(ctx)
     if p["changed"]:
         st["version"] += 1

@@ -2,12 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { AgentRunner } from "../../src/main/runner";
+import { AgentRunner, type RunnerDeps } from "../../src/main/runner";
 import { ChatSession } from "../../src/main/chat/session";
 import { ResumeFailedError, type ChatAdapter } from "../../src/main/chat/adapter";
 import type { ChatEvent } from "../../src/shared/chat";
 import { TerminalSession, type PtyLike } from "../../src/main/terminal/session";
 import { chatFor, openWorkspace } from "../../src/main/workspace";
+import { stateOf, UndoStore } from "../../src/main/undo/store";
+import { FolderSteps } from "../../src/main/undo/steps";
+import { AudialRuns, withResults } from "../../src/main/undo/results";
 import type { AgentId, ChatStyle, LaunchSpec, Speed, Workspace } from "../../src/shared/types";
 import { tmpdir, WIN } from "./helpers";
 
@@ -53,12 +56,16 @@ let launches: { resume: string | null; style: ChatStyle }[];
 let adapters: FakeChat[];
 let style: ChatStyle;
 let chats: ChatSession[];
-let endTurns: [AgentId, string | null | undefined][];
+let endTurns: [AgentId, string | null | undefined, string | null | undefined][];
+/** The turn ids the reply's records carry, each time the runner said the assistant exited. */
+let exitedWith: (string | null)[];
 let ptys: FakePty[];
 let setChats: [AgentId, string][];
 let forgot: AgentId[];
 let exits: number;
 let runner: AgentRunner;
+let deps: RunnerDeps;
+let chatSets: string[];
 const live = { state: { set_id: "abc" as string | null }, saveChatInSet: async (a: AgentId, id: string) => { setChats.push([a, id]); }, chatsFromSet: async () => ({}) as Record<string, string>,
   forgetChatInSet: async (a: AgentId) => { forgot.push(a); } };
 
@@ -69,18 +76,19 @@ function spec(agent: AgentId, ws: Workspace, resume: string | null, newId: strin
 
 beforeEach(() => {
   process.env.AUDIAL_TEST_HOME = tmpdir();
-  live.state.set_id = "abc"; ptys = []; setChats = []; forgot = []; live.chatsFromSet = async () => ({}); exits = 0; style = "terminal"; chats = []; endTurns = []; FakeChat.failWith = null; FakeChat.ids = []; FakeChat.gate = null; FakeChat.exit = null; FakeChat.speedAnswer = "applied"; FakeChat.reconnectAnswer = "done"; launches = []; adapters = [];
-  runner = new AgentRunner({
+  live.state.set_id = "abc"; ptys = []; setChats = []; forgot = []; live.chatsFromSet = async () => ({}); exits = 0; exitedWith = []; style = "terminal"; chats = []; endTurns = []; FakeChat.failWith = null; FakeChat.ids = []; FakeChat.gate = null; FakeChat.exit = null; FakeChat.speedAnswer = "applied"; FakeChat.reconnectAnswer = "done"; launches = []; adapters = []; chatSets = [];
+  deps = {
     terminal: () => new TerminalSession((file, args, opts) => { const p = new FakePty(file, args, opts); ptys.push(p); return p; }),
     makeLaunch: async (agent, ws, resume, newId, st) => { launches.push({ resume, style: st }); const sp = spec(agent, ws, resume, newId); if (st === "chat") sp.chat = { resumeId: resume, title: "t" }; return sp; },
     env: async () => ({ PATH: "/usr/bin:/bin", HOME: "/x" }),
     live,
-    turns: { agentExited: async () => { exits++; }, endTurn: async (a, payload, launch) => { endTurns.push([a, launch]); } },
+    turns: { agentExited: async (h) => { exits++; exitedWith.push(h ?? null); }, endTurn: async (a, payload, launch, o) => { endTurns.push([a, launch, o?.history]); } },
     agent: () => "claude",
     style: () => style,
-    chat: (agent) => { const c = new ChatSession({ agent, adapter: (adapters[adapters.push(new FakeChat()) - 1]), logFile: path.join(tmpdir(), "c.json") }); chats.push(c); return c; },
+    chat: (agent, _logFile, ws) => { chatSets.push(ws.id); const c = new ChatSession({ agent, adapter: (adapters[adapters.push(new FakeChat()) - 1]), logFile: path.join(tmpdir(), "c.json") }); chats.push(c); return c; },
     configDir: (ws) => path.join(ws.dir, "cfg"),
-  });
+  };
+  runner = new AgentRunner(deps);
 });
 afterEach(() => { delete process.env.AUDIAL_TEST_HOME; });
 
@@ -288,12 +296,27 @@ test("a chat that can't start falls back to the terminal with a notice", async (
   const styles: string[] = [];
   runner.on("notice", (t: string) => notices.push(t));
   runner.on("style", (s: string) => styles.push(s));
-  await runner.startFor(openWorkspace("abc", "S"), "codex");
-  expect(notices).toEqual(["Couldn't open the chat view for Codex (spawn ENOENT). Showing the terminal instead."]);
+  await runner.startFor(openWorkspace("abc", "S"), "opencode");
+  expect(notices).toEqual(["Couldn't open the chat view for OpenCode (spawn ENOENT). Showing the terminal instead."]);
   expect(ptys).toHaveLength(1);
   expect(runner.chat).toBeNull();
   expect(runner.style).toBe("terminal");
   expect(styles).toEqual(["terminal"]);
+});
+
+test("an assistant without a terminal view (Codex) never falls back to one: a chat that can't start says so", async () => {
+  const asked: AgentId[] = [];
+  runner = new AgentRunner({ ...deps, style: (agent) => { asked.push(agent); return "chat"; } });
+  FakeChat.failWith = new Error("spawn ENOENT");
+  const notices: string[] = [];
+  runner.on("notice", (t: string) => notices.push(t));
+  await runner.startFor(openWorkspace("abc", "S"), "codex");
+  expect(asked).toEqual(["codex"]); // the view is chosen for this assistant (app.ts: viewFor)
+  expect(launches.map((l) => l.style)).toEqual(["chat"]);
+  expect(ptys).toHaveLength(0);
+  expect(runner.chat).toBeNull();
+  expect(runner.session).toBeNull();
+  expect(notices).toEqual(["Couldn't start codex: spawn ENOENT"]);
 });
 
 test("the chat's turn end ends the Live turn", async () => {
@@ -301,9 +324,10 @@ test("the chat's turn end ends the Live turn", async () => {
   let launch = "";
   runner.on("launch", (id: string) => { launch = id; });
   await runner.startFor(openWorkspace("abc", "S"), "codex");
-  chats[0].emit("turn-end", { stopped: false });
+  chats[0].emit("turn-end", { stopped: false, turn: "m1" });
   await until(() => endTurns.length === 1);
-  expect(endTurns[0]).toEqual(["codex", launch]);
+  // With the turn the reply's records carry in History, so Undo this turn finds them.
+  expect(endTurns[0]).toEqual(["codex", launch, "m1"]);
 });
 
 test("the chat id from the session is saved", async () => {
@@ -364,8 +388,8 @@ test("a fallback terminal that fails fast retries as a terminal", async () => {
   style = "chat";
   FakeChat.failWith = new Error("boom");
   const ws = openWorkspace("abc", "S");
-  ws.state.chats.codex = ID_A;
-  await runner.startFor(ws, "codex");
+  ws.state.chats.claude = ID_A;
+  await runner.startFor(ws, "claude");
   expect(launches.map((l) => l.style)).toEqual(["chat", "terminal"]);
   FakeChat.failWith = null;
   ptys[0].emit("exit", { exitCode: 1 });
@@ -660,4 +684,187 @@ test("Reconnect can ask for a restart even when the CLI could reconnect in place
   await runner.reconnectTools(["audial-live"], { restart: true });
   expect(adapters[0].reconnected).toEqual([]);
   expect(launches).toHaveLength(2);
+});
+
+/** The runner, recording each set's work folder with one FolderSteps per set (as app.ts keeps them). */
+function recording() {
+  const top = tmpdir();
+  const store = new UndoStore(path.join(top, "undo"));
+  const folders = new Map<string, FolderSteps>();
+  const steps = (ws: Workspace) => {
+    if (!folders.has(ws.id)) folders.set(ws.id, new FolderSteps({ dir: ws.dir, store, baseDir: path.join(top, "undo", "baseline") }));
+    return folders.get(ws.id)!;
+  };
+  runner = new AgentRunner({ ...deps, steps });
+  const notices: string[] = [];
+  runner.on("notice", (t: string) => notices.push(t));
+  const ws = openWorkspace("abc", "S");
+  const put = (name: string) => fs.writeFileSync(path.join(ws.dir, name), name);
+  // Each record's files, the records in order of their first file (two can share a millisecond).
+  const files = () => store.list().map((r) => r.files.map((f) => path.basename(f.path)).sort()).sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  const recOf = (name: string) => store.list().find((r) => r.files.some((f) => path.basename(f.path) === name))!;
+  // Assist's own tool writes a file and its own record; its end event's undo id reaches the set's steps (app.ts).
+  const assistWrites = (name: string, bytes: string) => {
+    const p = path.join(ws.dir, name);
+    fs.writeFileSync(p, bytes);
+    const id = store.newId();
+    store.write({ v: 1, id, at: Date.now(), status: "done", source: "audial-live", tool: "export_audio", title: "Export audio", turn: null,
+      call: 1, files: [{ path: p, before: { exists: false }, after: stateOf(p) }], live: [] });
+    steps(ws).absorbRecord(id);
+    return id;
+  };
+  return { store, ws, put, files, recOf, notices, assistWrites };
+}
+
+test("the terminal view records one action per turn", async () => {
+  const { store, ws, put, files, recOf } = recording();
+  // Codex has no prompt hook: a turn runs from the launch, then from each turn's end.
+  await runner.startFor(ws, "codex");
+  put("1-one.txt");
+  const ended1 = runner.terminalTurnEnd(runner.launchId);
+  put("2-two.txt");
+  put("2-three.txt");
+  expect(runner.terminalTurnEnd("an-earlier-launch")).toBeNull(); // a late hook from an assistant the app replaced
+  expect(files()).toEqual([["1-one.txt"]]);
+  const ended2 = runner.terminalTurnEnd(runner.launchId);
+  expect(files()).toEqual([["1-one.txt"], ["2-three.txt", "2-two.txt"]]);
+  const [r1, r2] = [recOf("1-one.txt"), recOf("2-two.txt")];
+  expect([r1, r2].map((r) => [r.source, r.title])).toEqual([["codex", "Changes made in the terminal"], ["codex", "Changes made in the terminal"]]);
+  expect(r1.turn).toBeTruthy();
+  expect(r1.turn).not.toBe(r2.turn);
+  // Each turn's end says the turn its record carries (for Undo this turn).
+  expect([ended1, ended2]).toEqual([r1.turn, r2.turn]);
+  // Claude Code: from its prompt hook to its turn's end. Codex's turn ended at the switch; what the producer changed
+  // before Claude's prompt isn't the assistant's.
+  await runner.startFor(ws, "claude");
+  put("2z-between.txt");
+  expect(runner.terminalPrompt(runner.launchId)).toBeNull(); // no turn left open
+  put("3-four.txt");
+  expect(runner.terminalTurnEnd(runner.launchId)).toBe(recOf("3-four.txt").turn);
+  put("after.txt"); // the producer's, after Claude's turn ended: not the assistant's
+  expect(runner.terminalTurnEnd(runner.launchId)).toBeNull(); // no turn open: nothing
+  expect(files()).toEqual([["1-one.txt"], ["2-three.txt", "2-two.txt"], ["3-four.txt"]]);
+  expect(recOf("3-four.txt").source).toBe("claude");
+  // A turn stopped with Esc never sends its end: the next prompt records it first, and says which turn it closed.
+  runner.terminalPrompt(runner.launchId);
+  put("4-five.txt");
+  const closed = runner.terminalPrompt(runner.launchId);
+  put("5-six.txt");
+  runner.terminalTurnEnd(runner.launchId);
+  expect(files().slice(3)).toEqual([["4-five.txt"], ["5-six.txt"]]);
+  expect(closed).toBe(recOf("4-five.txt").turn);
+  expect(recOf("after.txt")).toBeUndefined();
+  expect(recOf("2z-between.txt")).toBeUndefined();
+  // The chat view records its own steps (chat/session.ts): the terminal's hooks record nothing there.
+  style = "chat";
+  await runner.startFor(ws, "claude");
+  runner.terminalPrompt(runner.launchId);
+  put("6-seven.txt");
+  runner.terminalTurnEnd(runner.launchId);
+  expect(store.list()).toHaveLength(5);
+  expect(chatSets).toEqual(["abc"]); // the chat is made for its set (its work folder)
+});
+
+test("a terminal turn the app stops mid-turn is recorded as one action when it stops", async () => {
+  const { ws, put, files, recOf, notices } = recording();
+  await runner.startFor(ws, "claude");
+  runner.terminalPrompt(runner.launchId); // the first baseline: nothing before it to record
+  put("1-mid.txt");
+  await runner.restart(); // stopped mid-turn: its end never comes
+  expect(files()).toEqual([["1-mid.txt"]]);
+  expect(recOf("1-mid.txt")).toMatchObject({ source: "claude", title: "Changes made in the terminal" });
+  put("mine.txt"); // the producer's, before the relaunched assistant's first prompt
+  runner.terminalPrompt(runner.launchId);
+  put("2-next.txt");
+  runner.terminalTurnEnd(runner.launchId);
+  expect(files()).toEqual([["1-mid.txt"], ["2-next.txt"]]);
+  // Codex and OpenCode too: Switch AI ends the turn.
+  await runner.startFor(ws, "codex");
+  put("3-codex.txt");
+  await runner.switchAgent("opencode");
+  expect(files()).toEqual([["1-mid.txt"], ["2-next.txt"], ["3-codex.txt"]]);
+  expect(recOf("3-codex.txt").source).toBe("codex");
+  expect(notices).toEqual([]);
+});
+
+test("Quit mid-turn records the terminal turn", async () => {
+  const { ws, put, files, recOf, notices } = recording();
+  await runner.startFor(ws, "claude");
+  runner.terminalPrompt(runner.launchId);
+  put("1-half.wav");
+  await runner.stop();
+  expect(files()).toEqual([["1-half.wav"]]);
+  expect(recOf("1-half.wav").source).toBe("claude");
+  expect(notices).toEqual([]);
+});
+
+test("the terminal view: the assistant's own edit of a file Assist's tool wrote in the same turn is recorded against Assist's bytes", async () => {
+  const { store, ws, files, recOf, assistWrites } = recording();
+  await runner.startFor(ws, "claude");
+  runner.terminalPrompt(runner.launchId);
+  const exportId = assistWrites("mix.wav", "assist's export");
+  fs.writeFileSync(path.join(ws.dir, "mix.wav"), "louder, in place"); // then its own command edits it
+  runner.terminalTurnEnd(runner.launchId);
+  expect(files()).toEqual([["mix.wav"], ["mix.wav"]]); // Assist's record and the assistant's
+  const own = store.list().find((r) => r.id !== exportId)!;
+  expect(own).toMatchObject({ source: "claude", title: "Changes made in the terminal" });
+  expect(fs.readFileSync(store.copyPath(own.files[0].before.copy), "utf8")).toBe("assist's export");
+  expect(recOf("mix.wav")).toBeTruthy();
+});
+
+test("an assistant that exits by itself has what it changed since its last turn's end recorded", async () => {
+  const { ws, put, files, recOf, notices } = recording();
+  await runner.startFor(ws, "codex");
+  put("1-codex.txt");
+  ptys.at(-1)!.emit("exit", { exitCode: 0 });
+  expect(files()).toEqual([["1-codex.txt"]]);
+  expect(recOf("1-codex.txt").source).toBe("codex");
+  expect(exitedWith.at(-1)).toBe(recOf("1-codex.txt").turn); // the turn it cut off keeps its record
+  await runner.startFor(ws, "claude");
+  runner.terminalPrompt(runner.launchId);
+  put("2-claude.txt");
+  ptys.at(-1)!.emit("exit", { exitCode: 0 });
+  expect(files()).toEqual([["1-codex.txt"], ["2-claude.txt"]]);
+  expect(exitedWith.at(-1)).toBe(recOf("2-claude.txt").turn);
+  expect(notices).toEqual([]);
+});
+
+test("a stop the app makes ends the open turn with the turn its records carry", async () => {
+  const { ws, put, recOf } = recording();
+  await runner.startFor(ws, "codex");
+  put("1-codex.txt");
+  await runner.startFor(ws, "claude"); // Switch AI: the app stops Codex mid-turn
+  expect(exitedWith).toEqual([recOf("1-codex.txt").turn]);
+});
+
+test("the terminal view records what a turn's Audial runs downloaded as one action, beside the work folder's", async () => {
+  const { store, ws, put, notices } = recording();
+  const results = path.join(process.env.AUDIAL_TEST_HOME!, "Audial");
+  const runs = new AudialRuns({ root: () => results, store });
+  const folders = new Map<string, FolderSteps>();
+  runner = new AgentRunner({ ...deps, steps: (w) => {
+    if (!folders.has(w.id)) folders.set(w.id, new FolderSteps({ dir: w.dir, store, baseDir: path.join(path.dirname(store.dir), "baseline") }));
+    return withResults(folders.get(w.id)!, runs, (n) => notices.push(n));
+  } });
+  const runFolder = (tool: string, name: string) => {
+    const d = path.join(results, tool, name);
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "out.wav"), "audio");
+    return d;
+  };
+  runFolder("stem_split", "2026-12-01_120000_Before"); // already there
+  await runner.startFor(ws, "claude");
+  runner.terminalPrompt(runner.launchId);
+  const split = runFolder("stem_split", "2026-12-26_150000_Song");
+  put("notes.txt");
+  runner.terminalTurnEnd(runner.launchId);
+  const audial = store.list().filter((r) => r.irreversible?.includes("credits"));
+  expect(audial.map((r) => [r.source, r.title, r.files.map((f) => f.path)])).toEqual([["claude", "AI Stem Splitter results: Song", [split]]]);
+  expect(store.list().filter((r) => r.title === "Changes made in the terminal")).toHaveLength(1);
+  // OpenCode has no prompt hook: its turn runs from the launch.
+  await runner.startFor(ws, "opencode");
+  const mash = runFolder("mashup", "2026-12-26_160000_A_-_B");
+  runner.terminalTurnEnd(runner.launchId);
+  expect(store.list().find((r) => r.files.some((f) => f.path === mash))).toMatchObject({ source: "opencode", title: "Mashup Maker results: A – B" });
+  expect(notices).toEqual([]);
 });

@@ -104,9 +104,15 @@ def register(mcp, live):
                                                                          "tracks with it")]) -> dict:
         """Delete tracks (resolved first, so indexes refer to the set before any deletion)."""
         steps = [{"id": f"f{i}", "op": "find", "args": {"target": {"track": t}}} for i, t in enumerate(tracks)]
-        steps += [{"op": "track.delete", "args": {"track": obj(f"f{i}/$obj")}} for i in range(len(tracks))]
-        live().batch(steps)
-        return {"deleted": len(tracks)}
+        steps += [{"id": f"d{i}", "op": "track.delete", "args": {"track": obj(f"f{i}/$obj")}}
+                  for i in range(len(tracks))]
+        done = live().batch(steps)["steps"]
+        kept = [done.get(f"d{i}") for i in range(len(tracks)) if done.get(f"d{i}")]  # kept so Assist can undo it
+        out: dict = {"deleted": len(tracks) - len(kept)}
+        if kept:
+            out["kept"] = [n for k in kept for n in k.get("kept") or []]
+            out["note"] = kept[0].get("message")
+        return out
 
     @mcp.tool(title="Duplicate a track", annotations=WRITE)
     @guarded

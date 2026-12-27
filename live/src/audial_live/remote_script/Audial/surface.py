@@ -13,8 +13,8 @@ from _Framework.ControlSurface import ControlSurface
 from . import core as _core
 
 _PKG = __name__.rpartition(".")[0]
-_RELOAD_ORDER = ("framing", "dispatch", "ops_turns", "lom", "ops_set", "ops_notes", "ops_browser", "ops_media", "ops_env", "ops_events",
-                 "ops_mirror", "ops_dev", "server", "core")
+_RELOAD_ORDER = ("framing", "dispatch", "ops_turns", "lom", "ops_keep", "ops_set", "ops_notes", "ops_browser", "ops_media",
+                 "ops_env", "ops_events", "ops_mirror", "ops_undo", "ops_undo_apply", "ops_dev", "server", "core")
 TIMER_INTERVAL_MS = 1
 
 
