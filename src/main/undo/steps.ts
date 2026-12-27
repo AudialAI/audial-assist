@@ -12,7 +12,7 @@ import { WorkFolder } from "./workfolder";
 export const NOT_RECORDED = "Assist couldn't record what that step changed in the work folder, so it can't be undone from History.";
 const TITLE_MAX = 120;
 
-export interface StepMeta { source: UndoSource; tool: string; title: string; turn?: string | null }
+export type StepMeta = { source: UndoSource; tool: string; title: string; turn?: string | null };
 /**
  * begin: a turn starts. One still open (it never ended: stopped mid-turn, its assistant gone, its end never came) is
  * recorded first, as it began, then the folder as it is now is where the new one starts; `open` says how to record
