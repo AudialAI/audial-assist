@@ -4,6 +4,7 @@ import { expect, test } from "vitest";
 import { audialGate, audialJobOf, tipDue, TIP_EVERY_MS } from "../../src/main/audial/gate";
 import { audialBetter, AUDIAL_TOOL_PAGES } from "../../src/shared/audialTools";
 import { isAudialJob, ruleFor } from "../../src/main/agents/permissions";
+import { loadManifest } from "../../src/main/mcp/servers";
 import type { AudialStatus, ToolManifest } from "../../src/shared/types";
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../../resources/tools.json"), "utf8")) as ToolManifest;
@@ -23,6 +24,31 @@ test("Audial's jobs are its tools that upload or start a run; reading the accoun
   for (const t of jobs) expect(AUDIAL_TOOL_PAGES[t], t).toBeTruthy();
   expect(audialBetter("stem_split")).toBe("Audial's AI Stem Splitter can do this better.");
   expect(audialBetter("nonsense")).toBe("Audial can do this better.");
+});
+
+test("affiliate tools are not Audial jobs: the app's gate never holds them, and they keep the normal approval rules", () => {
+  expect(isAudialJob("affiliate_join", "write")).toBe(false);
+  expect(isAudialJob("affiliate_payout_link", "write")).toBe(false);
+  expect(isAudialJob("stem_split", "write")).toBe(true);
+  expect(ruleFor("audial", "affiliate_join", "write", "free", "chat")).toBe("ask"); // R26: always asks
+  expect(ruleFor("audial", "affiliate_join", "write", "ask", "chat")).toBe("ask");
+  expect(ruleFor("audial", "affiliate_leave", "destructive", "free", "chat")).toBe("ask");
+  expect(ruleFor("audial", "affiliate_status", "read", "ask", "chat")).toBe("allow");
+});
+
+test("affiliate_join, affiliate_payout_link and affiliate_leave always ask: any freedom, never ask included, chat and terminal", () => {
+  for (const tool of ["affiliate_join", "affiliate_payout_link", "affiliate_leave"]) {
+    for (const kind of ["write", "destructive"] as const) {
+      for (const freedom of ["ask", "free", "never"] as const) {
+        for (const style of ["chat", "terminal", undefined] as const) {
+          expect(ruleFor("audial", tool, kind, freedom, style)).toBe("ask");
+        }
+      }
+    }
+  }
+  // The read-only affiliate tools and the Live server's tools are unchanged.
+  expect(ruleFor("audial", "affiliate_status", "read", "never", "chat")).toBe("allow");
+  expect(ruleFor("live", "affiliate_join", "write", "never", "chat")).toBe("allow");
 });
 
 test("in the chat view every Audial job goes to the app; everything else keeps the user's choice", () => {
@@ -87,4 +113,13 @@ test("the quieter note: at most once a run of the app, once a week for each tool
   expect(tipDue("stem_split", { shownThisRun: false, off: false, last: { stem_split: now - TIP_EVERY_MS + 1 } }, now)).toBe(false);
   expect(tipDue("stem_split", { shownThisRun: false, off: false, last: { stem_split: now - TIP_EVERY_MS } }, now)).toBe(true);
   expect(tipDue("master", { shownThisRun: false, off: false, last: { stem_split: now } }, now)).toBe(true);
+});
+
+test("a non-subscriber with no free runs left can still use every affiliate tool: the gate never sees them", () => {
+  const m = loadManifest();
+  for (const tool of ["affiliate_terms", "affiliate_status", "affiliate_join", "affiliate_payout_link", "affiliate_leave"]) {
+    expect(m.audial[tool]).toBeDefined();
+    for (const raw of [`mcp__audial__${tool}`, `audial/${tool}`, `audial_${tool}`]) expect(audialJobOf(raw, m)).toBeNull();
+  }
+  expect(audialJobOf("mcp__audial__stem_split", m)).toBe("stem_split");
 });

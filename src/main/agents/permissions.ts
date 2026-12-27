@@ -9,10 +9,17 @@ export function approvalFor(kind: ToolKind, freedom: Freedom): "allow" | "ask" {
 
 export const SERVER_NAMES = { live: "audial-live", audial: "audial" } as const;
 
-/** One of Audial's jobs: a tool that uploads a file or starts a run. Signing in and reading the account aren't. */
+/** One of Audial's jobs: a tool that uploads a file or starts a run. Signing in, reading the account and the affiliate tools aren't. */
 export function isAudialJob(tool: string, kind: ToolKind): boolean {
-  return kind === "write" && tool !== "sign_in";
+  return kind === "write" && tool !== "sign_in" && !tool.startsWith("affiliate_");
 }
+
+/**
+ * Joining the affiliate program accepts terms, payout setup starts a Stripe account, and leaving turns the code off.
+ * Each is the person's own decision and changes their account outside Assist, where History can't undo it, so these
+ * always ask, whatever the freedom setting (even "never ask") and in both views.
+ */
+const ALWAYS_ASK = new Set(["affiliate_join", "affiliate_payout_link", "affiliate_leave"]);
 
 /**
  * The rule a CLI gets for a tool. In the chat view every Audial job goes to the app, which decides each call when it
@@ -20,6 +27,7 @@ export function isAudialJob(tool: string, kind: ToolKind): boolean {
  * freedom says. The terminal view has no such card, so there the user's choice stands.
  */
 export function ruleFor(server: "live" | "audial", tool: string, kind: ToolKind, freedom: Freedom, style: ChatStyle | undefined): "allow" | "ask" {
+  if (server === "audial" && ALWAYS_ASK.has(tool)) return "ask";
   if (server === "audial" && style === "chat" && isAudialJob(tool, kind)) return "ask";
   return approvalFor(kind, freedom);
 }
