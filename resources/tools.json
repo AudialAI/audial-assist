@@ -64,6 +64,11 @@
   "audial": {
     "account": "read",
     "add_vocals": "write",
+    "affiliate_join": "write",
+    "affiliate_leave": "destructive",
+    "affiliate_payout_link": "write",
+    "affiliate_status": "read",
+    "affiliate_terms": "read",
     "analyze": "write",
     "audio_features": "write",
     "generate_midi": "write",
