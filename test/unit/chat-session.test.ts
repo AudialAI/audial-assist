@@ -791,10 +791,11 @@ test("an export Assist's tool already recorded isn't recorded twice", async () =
   const { real, work, store, steps, adapter, session } = withFolder({ viaLink: true });
   await session.start(spec(null), {});
   session.send("export the mix", []);
-  // Assist's tool writes the export and its own record, naming the file by its real place.
+  // Assist's tool writes the export and its own record, naming the file by its real place (Python's resolve: on
+  // Windows the long names, not RUNNER~1).
   let assistId = "";
   call(adapter, "x1", "mcp__audial-live__export_audio", "Export audio", "{}", () => {
-    const p = path.join(real, "exports", "mix.wav");
+    const p = path.join(fs.realpathSync.native(real), "exports", "mix.wav");
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, "audio");
     assistId = store.newId();

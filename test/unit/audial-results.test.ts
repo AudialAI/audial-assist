@@ -42,11 +42,14 @@ function run(tool: string, name: string, files: Record<string, string> = { "out.
 const undoer = () => new Undoer(store, null, () => {});
 
 test("the results folder is the Audial server's: $AUDIAL_RESULTS_DIR, else ~/Audial", () => {
-  expect(resultsRoot({}, "/Users/p")).toBe("/Users/p/Audial");
-  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "" }, "/Users/p")).toBe("/Users/p/Audial");
-  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "~/Music/Results" }, "/Users/p")).toBe("/Users/p/Music/Results");
-  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "$DISK/Audial", DISK: "/Volumes/Big" }, "/Users/p")).toBe("/Volumes/Big/Audial");
-  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "/Volumes/Big/R" }, "/Users/p")).toBe("/Volumes/Big/R");
+  // As this platform writes them (on Windows a rooted path is on the current drive, with backslashes).
+  const abs = (p: string) => path.resolve(p);
+  const h = abs("/Users/p");
+  expect(resultsRoot({}, h)).toBe(abs("/Users/p/Audial"));
+  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "" }, h)).toBe(abs("/Users/p/Audial"));
+  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "~/Music/Results" }, h)).toBe(abs("/Users/p/Music/Results"));
+  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "$DISK/Audial", DISK: "/Volumes/Big" }, h)).toBe(abs("/Volumes/Big/Audial"));
+  expect(resultsRoot({ AUDIAL_RESULTS_DIR: "/Volumes/Big/R" }, h)).toBe(abs("/Volumes/Big/R"));
   // Under a test home, never the real one.
   expect(resultsRoot({})).toBe(path.join(home, "Audial"));
   // The server is told the same folder, so it downloads where Assist looks (Codex starts servers with a cleared environment).
@@ -264,8 +267,9 @@ test("an ask that's turned down leaves nothing behind for the next call", async 
 });
 
 test("a result names its folder by where it really is, or through a linked results folder", () => {
-  const real = path.join(home, "Disk", "Audial");
-  fs.mkdirSync(real, { recursive: true });
+  fs.mkdirSync(path.join(home, "Disk", "Audial"), { recursive: true });
+  // Where it really is, as the server names its files (Python's resolve: on Windows the long names, not RUNNER~1).
+  const real = fs.realpathSync.native(path.join(home, "Disk", "Audial"));
   const linked = path.join(home, "Linked");
   fs.symlinkSync(real, linked);
   const dir = path.join(linked, "stem_split", "2026-12-26_150000_Song");

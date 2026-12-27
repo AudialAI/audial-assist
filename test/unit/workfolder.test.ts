@@ -7,7 +7,7 @@ import { type ActionRecord, UndoStore } from "../../src/main/undo/store";
 import { WorkFolder } from "../../src/main/undo/workfolder";
 import { FolderSteps, isAssistTool, stepTitle } from "../../src/main/undo/steps";
 import { Undoer } from "../../src/main/undo/undoer";
-import { tmpdir } from "./helpers";
+import { tmpdir, WIN } from "./helpers";
 
 let top: string, work: string, store: UndoStore, wf: WorkFolder;
 const meta = { source: "claude" as const, tool: "Bash", title: "Ran a command", turn: "t1" };
@@ -108,7 +108,9 @@ describe("WorkFolder", () => {
     fs.writeFileSync(a, "same");
     expect(wf.settle(meta)).toBeNull();
   });
-  it("2,000 files baseline and settle in under 3 s", () => {
+  // Windows has no copy-on-write clone here (cp -c): the baseline copies each file, and its runners scan each new one.
+  const limit = WIN ? 30_000 : 3000;
+  it(`2,000 files baseline and settle in under ${limit / 1000} s`, WIN ? { timeout: 90_000 } : {}, () => {
     for (let i = 0; i < 2000; i++) write(`d${i % 20}/f${i}.txt`, `file ${i}`);
     const t0 = Date.now();
     wf.baseline();
@@ -118,7 +120,7 @@ describe("WorkFolder", () => {
     const ms = Date.now() - t0;
     console.log(`2,000-file baseline+settle: ${ms} ms`);
     expect(rec.files).toHaveLength(2);
-    expect(ms).toBeLessThan(3000);
+    expect(ms).toBeLessThan(limit);
   });
 
   it("a link to an outside folder is recorded as a link, without walking what it points at", () => {
@@ -152,13 +154,14 @@ describe("WorkFolder", () => {
   });
   it("a relative link in the baseline is kept as it was", () => {
     const lnk = path.join(work, "rel");
-    fs.symlinkSync("../somewhere/else", lnk);
+    const target = path.join("..", "somewhere", "else"); // as this platform writes it (Windows stores a link's target with backslashes)
+    fs.symlinkSync(target, lnk);
     wf.baseline();
     fs.rmSync(lnk);
     const rec = wf.settle(meta)!;
     expect(rec.files[0].before).toMatchObject({ exists: true, link: true });
     undo(rec);
-    expect(fs.readlinkSync(lnk)).toBe("../somewhere/else");
+    expect(fs.readlinkSync(lnk)).toBe(target);
   });
   it("a folder replaced by a file is one record, then nothing", () => {
     write("d/x.txt", "inside");
@@ -166,7 +169,7 @@ describe("WorkFolder", () => {
     fs.rmSync(path.join(work, "d"), { recursive: true });
     fs.writeFileSync(path.join(work, "d"), "now a file");
     const rec = wf.settle(meta)!;
-    expect(rec.files.map((f) => path.relative(work, f.path)).sort()).toEqual(["d", "d/x.txt"]);
+    expect(rec.files.map((f) => path.relative(work, f.path)).sort()).toEqual(["d", path.join("d", "x.txt")]);
     expect(wf.settle(meta)).toBeNull();
     expect(store.list()).toHaveLength(1);
     undo(rec);

@@ -3,7 +3,7 @@ import path from "node:path";
 import { beforeEach, expect, test } from "vitest";
 import { fileConflicts, plainUndoError, undoFiles } from "../../src/main/undo/files";
 import { type ActionRecord, type FileChange, UndoStore, stateOf } from "../../src/main/undo/store";
-import { tmpdir } from "./helpers";
+import { tmpdir, WIN } from "./helpers";
 
 let dir: string;
 let work: string;
@@ -228,7 +228,8 @@ test("a folder state without a signature compares existence only", () => {
   expect(fileConflicts(r)).toEqual([]);
 });
 
-test("when the second restore fails, the first stays undone and every kept copy is recorded", () => {
+// A read-only folder is what makes the restore fail: Windows has no such folder (and root can write in one anyway).
+test.skipIf(WIN || process.getuid?.() === 0)("when the second restore fails, the first stays undone and every kept copy is recorded", () => {
   const a = path.join(work, "a.txt");
   const lockedDir = path.join(work, "locked");
   fs.mkdirSync(lockedDir);

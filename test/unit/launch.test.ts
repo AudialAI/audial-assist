@@ -318,7 +318,9 @@ test("Codex gets only Assist's tool servers, no apps or plugins, and the set's f
   fs.mkdirSync(dir, { recursive: true });
   const link = path.join(home, "via-link");
   fs.symlinkSync(dir, link);
-  for (const [cwd, keys] of [[dir, [dir]], [link, [link, fs.realpathSync(dir)]]] as const) {
+  // Keyed as given and real (on Windows the real one has the long names, not RUNNER~1, so it's a second key there).
+  const real = fs.realpathSync.native(dir);
+  for (const [cwd, keys] of [[dir, [...new Set([dir, real])]], [link, [link, real]]] as const) {
     const s = mac(() => buildLaunch(ctx("codex", {}, cwd)));
     const c = codexConfig(s) as any;
     expect(Object.keys(c.mcp_servers).sort()).toEqual(["audial", "audial-live"]);
@@ -601,7 +603,7 @@ test("both views load the plugin and deny external directories", () => {
       expect(file(s, "fence.sb").path).toBe(path.join(cfg, "fence.sb"));
       // ...and Live's session folder unreadable (its token would let a command drive Live).
       expect(file(s, "fence.sb").content).toBe(mac(() => seatbeltProfile([s.cwd], [path.join(home, ".audial", "live")])));
-      expect(file(s, "fence.sb").content).toContain(`(deny file-read* (subpath "${fs.realpathSync(home)}/.audial/live"))`);
+      expect(file(s, "fence.sb").content).toContain(`(deny file-read* (subpath ${JSON.stringify(path.join(fs.realpathSync(home), ".audial", "live"))}))`);
       expect(s.cwd).toBe(ctx("opencode").workspace.dir);
       expect(s.env.AUDIAL_APP_SOCKET).toBe(path.join(home, "hub.sock"));
       // OpenCode's shell is the sandbox's script, so a command runs in the fence even if a plugin of the user's

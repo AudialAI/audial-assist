@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "vitest";
 import { AUDIAL_MCP_VERSION, OfflineTools, PY_DEPS_AS_OF, loadManifest, mcpServers, protectedPaths, toolsCached, uvSettings, wheelPath } from "../../src/main/mcp/servers";
 import { approvalFor } from "../../src/main/agents/permissions";
 import { installDir, layout, paths, resourcesDir, undoDir } from "../../src/main/paths";
-import { script, SYS_PATH, tmpdir } from "./helpers";
+import { script, SYS_PATH, tmpdir, WIN } from "./helpers";
 
 afterEach(() => { delete process.env.AUDIAL_UV; });
 
@@ -97,16 +97,21 @@ test("macOS: the files tool won't touch the app, uv's folders, the assistants' s
 });
 
 test("Live's control surfaces are protected where its Library.cfg puts the User Library, and in the default one", () => {
+  // Read from a real folder, so as this platform's Live keeps it: ~/Library/Preferences/Ableton on macOS,
+  // %APPDATA%\Ableton\Live x\Preferences on Windows (no APPDATA here: the home's AppData\Roaming).
+  const platform = WIN ? "win32" : "darwin";
   const home = tmpdir("afl-ul ");
-  const prefs = path.join(home, "Library", "Preferences", "Ableton", "Live 12.1.5");
+  const prefs = WIN ? path.join(home, "AppData", "Roaming", "Ableton", "Live 12.1.5", "Preferences")
+    : path.join(home, "Library", "Preferences", "Ableton", "Live 12.1.5");
+  const lib = WIN ? "D:\\Live" : "/Volumes/Big/Live";
   fs.mkdirSync(prefs, { recursive: true });
   fs.writeFileSync(path.join(prefs, "Library.cfg"),
-    '<Ableton><UserLibrary><ProjectLocation Value="/Volumes/Big/Live" /><ProjectName Value="My Library" /></UserLibrary></Ableton>');
-  const p = layout({ home, platform: "darwin", env: {}, tmp: "/t", root: path.join(home, "Music", "Audial Assist") });
-  const list = protectedPaths({ paths: p, platform: "darwin", env: {}, resources: "/r", install: null });
-  expect(list).toContain("/Volumes/Big/Live/My Library/Remote Scripts");
-  expect(list).toContain(path.join(home, "Music", "Ableton", "User Library", "Remote Scripts"));
-  expect(list).not.toContain("/Volumes/Big/Live/My Library/Presets"); // where Assist stages presets stays open
+    `<Ableton><UserLibrary><ProjectLocation Value="${lib}" /><ProjectName Value="My Library" /></UserLibrary></Ableton>`);
+  const p = layout({ home, platform, env: {}, tmp: "/t", root: path.join(home, "Music", "Audial Assist") });
+  const list = protectedPaths({ paths: p, platform, env: {}, resources: path.resolve("/r"), install: null });
+  expect(list).toContain(path.join(lib, "My Library", "Remote Scripts"));
+  expect(list).toContain(path.join(home, WIN ? "Documents" : "Music", "Ableton", "User Library", "Remote Scripts"));
+  expect(list).not.toContain(path.join(lib, "My Library", "Presets")); // where Assist stages presets stays open
 });
 
 test("Windows: the install folder, uv's folders in AppData, and the Startup folder", () => {
