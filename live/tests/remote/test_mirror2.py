@@ -255,15 +255,14 @@ def test_a_read_past_its_budget_says_what_it_didnt_compare(stack, monkeypatch):
 
 
 def test_note_comparison_is_fast_on_dense_clips():
-    import time
+    import timeit
 
     from audial_live.remote_script.Audial.ops_mirror import _note_diff
     old = tuple((60 + i % 24, i * 0.25, 0.25, 100, False) for i in range(5000))
     new = tuple((p + 1, s, d, v, m) for p, s, d, v, m in old)  # transposed up a semitone by hand
-    t = time.perf_counter()
-    out = _note_diff(old, new)
-    assert time.perf_counter() - t < 0.05
-    assert out == "5000 added, 5000 removed"
+    # The fastest of a few runs, so a busy CI runner's pause isn't counted (a comparison note by note would take seconds).
+    assert min(timeit.repeat(lambda: _note_diff(old, new), number=1, repeat=5)) < 0.05
+    assert _note_diff(old, new) == "5000 added, 5000 removed"
 
 
 def test_an_undo_from_history_keeps_what_the_producer_changed_before_it(stack):
