@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { APP_NAME, CONTACT } from "../../shared/brand";
 import type { AgentId, AgentInfo, AudialStatus, Appearance, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
-import { AGENT_NAMES } from "../../shared/types";
+import { AGENT_NAMES, hasTerminalView } from "../../shared/types";
 import { YouBringTheAi } from "../onboarding/byoAi";
 import { UsageSettings } from "../usage/Usage";
 import { SIGN_IN_STEPS } from "../onboarding/Onboarding";
@@ -133,11 +133,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
         </label>
       ))}
       <h4>Show the assistant as</h4>
-      {STYLES.map(([style, label]) => (
+      {hasTerminalView(s.agent) ? STYLES.map(([style, label]) => (
         <label key={style} className="radio">
           <input type="radio" name="style-setting" checked={s.chatStyle === style} onChange={() => void save({ chatStyle: style })} /> {label}
         </label>
-      ))}
+      )) : <p className="small">Codex runs in the chat view so every change can be undone.</p>}
       {(s.freedom !== start?.freedom || s.chatStyle !== start?.chatStyle) && (
         <button className="btn-run" onClick={async () => { await window.audial.restartAgent(); onClose(); }}>Restart the assistant to apply</button>
       )}

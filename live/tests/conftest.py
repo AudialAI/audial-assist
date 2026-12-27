@@ -102,3 +102,9 @@ def tool(stack, monkeypatch, tmp_path):
     call.fails = fails
     yield call
     srv._live.close()
+
+
+@pytest.fixture(autouse=True)
+def _undo_history_dir(tmp_path, monkeypatch):
+    """Keep every test's undo history under tmp_path, never the real home."""
+    monkeypatch.setenv("AUDIAL_UNDO_DIR", str(tmp_path / "undo"))

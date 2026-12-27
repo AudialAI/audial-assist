@@ -3,25 +3,32 @@
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { AGENT_NAMES, type AgentId, type ChatStyle, type LaunchSpec, type Speed, type Workspace } from "../shared/types";
+import { AGENT_NAMES, hasTerminalView, type AgentId, type ChatStyle, type LaunchSpec, type Speed, type Workspace } from "../shared/types";
 import type { ChatEvent } from "../shared/chat";
 import { ResumeFailedError } from "./chat/adapter";
 import type { ChatSession } from "./chat/session";
 import type { TerminalSession } from "./terminal/session";
 import { validChatId } from "./agents/chatid";
 import { chatFor, forgetChat, openWorkspace, saveChat, setLastAgent } from "./workspace";
+import { NOT_RECORDED, type WorkSteps } from "./undo/steps";
 
 export interface RunnerDeps {
   terminal: () => TerminalSession;
   makeLaunch: (agent: AgentId, ws: Workspace, resumeId: string | null, newSessionId: string | null, style: ChatStyle) => Promise<LaunchSpec>;
-  /** The style the user chose; a chat that can't start falls back to the terminal for that run. */
-  style: () => ChatStyle;
-  chat: (agent: AgentId, logFile: string) => ChatSession;
+  /** The view this assistant starts in: the one the user chose, if it has it (shared/types.ts viewFor). A chat that
+   * can't start falls back to the terminal for that run, for an assistant that has one. */
+  style: (agent: AgentId) => ChatStyle;
+  chat: (agent: AgentId, logFile: string, ws: Workspace) => ChatSession;
+  /** The set's work folder, where what the assistant changes becomes undoable actions (undo/steps.ts). */
+  steps?: (ws: Workspace, agent: AgentId) => WorkSteps;
   configDir: (ws: Workspace) => string;
   env: () => Promise<Record<string, string>>;
   live: { state: { set_id?: string | null }; saveChatInSet(agent: AgentId, chatId: string): Promise<void>;
     forgetChatInSet(agent: AgentId): Promise<void>; chatsFromSet(): Promise<Partial<Record<string, string>>> };
-  turns: { agentExited(): Promise<void>; endTurn(agent: AgentId, payload: any, launch?: string | null): Promise<unknown> };
+  /** `history`: the id the reply's own records carry in History (its chat turn, or the terminal's), for Undo this
+   * turn. */
+  turns: { agentExited(history?: string | null): Promise<void>;
+    endTurn(agent: AgentId, payload: any, launch?: string | null, opts?: { history?: string | null }): Promise<unknown> };
   agent: () => AgentId | null;
 }
 
@@ -47,6 +54,9 @@ export class AgentRunner extends EventEmitter {
   private closing = false;
   private queue: Promise<void> = Promise.resolve();
   private size = { cols: 100, rows: 30 };
+  /** The terminal view's record of the work folder: one action per turn; `turn`, the id the open one's record
+   * carries. */
+  private term: { steps: WorkSteps; agent: AgentId; failed: boolean; turn: string | null } | null = null;
 
   constructor(private deps: RunnerDeps) { super(); }
 
@@ -188,6 +198,9 @@ export class AgentRunner extends EventEmitter {
     this.chat = null;
     this.starting = null;
     this.exitedChat = null;
+    // A stop the app makes (Quit, Restart, Switch AI, another set) ends the terminal's turn too.
+    const termTurn = this.termEnd();
+    this.term = null;
     const exits: Promise<void>[] = [];
     if (st && st !== c) { st.removeAllListeners(); exits.push(st.kill()); }
     s?.removeAllListeners(); // its last output and its exit are no longer this runner's
@@ -195,10 +208,11 @@ export class AgentRunner extends EventEmitter {
     if (c) { c.removeAllListeners(); exits.push(c.kill()); }
     if (c || st || ended) this.emit("chat-reset"); // the old chat leaves the window while the next one starts
     if (exits.length) await waitAtMost(Promise.all(exits), STOP_WAIT_MS);
-    if (s || c || st) await this.deps.turns.agentExited();
+    // The open turn ends with the id its reply's records carry (a chat cut off records them as it's killed).
+    if (s || c || st) await this.deps.turns.agentExited(termTurn ?? c?.cutOff ?? st?.cutOff ?? null);
   }
 
-  private async startNow(ws: Workspace, agent: AgentId, fresh = false, style: ChatStyle = this.deps.style()): Promise<void> {
+  private async startNow(ws: Workspace, agent: AgentId, fresh = false, style: ChatStyle = this.deps.style(agent)): Promise<void> {
     await this.halt();
     if (this.closing) return; // each await below may have let a Quit in: nothing new starts after one
     let resumeId = fresh ? null : chatFor(ws, agent);
@@ -226,8 +240,10 @@ export class AgentRunner extends EventEmitter {
     session.on("data", (d: string) => this.emit("data", d));
     session.on("exit", (e: { code: number | null }) => {
       if (this.session !== session) return;
+      const termTurn = this.termEnd(); // gone by itself: what its turn changed is recorded now
+      this.term = null;
       this.session = null;
-      void this.deps.turns.agentExited();
+      void this.deps.turns.agentExited(termTurn);
       if (resumeId && e.code !== 0 && Date.now() - startedAt < FAST_FAIL_MS) {
         this.emit("notice", "Couldn't reopen this set's last chat, so the assistant started a new one.");
         void this.serial(() => this.startNow(ws, agent, true, "terminal"));
@@ -242,6 +258,9 @@ export class AgentRunner extends EventEmitter {
     this.workspace = ws;
     this.agent = agent;
     this.launchId = launchId;
+    this.term = this.deps.steps ? { steps: this.deps.steps(ws, agent), agent, failed: false, turn: null } : null;
+    // No prompt hook: a turn runs from the launch (a turn stopped before it is recorded first), then from each turn's end.
+    if (agent !== "claude") this.termBegin();
     this.setStyle("terminal");
     setLastAgent(ws, agent);
     this.emit("launch", launchId);
@@ -254,14 +273,17 @@ export class AgentRunner extends EventEmitter {
     this.emit("style", style);
   }
 
-  /** The chat view: a refused resume starts a fresh chat; any other failure shows the terminal for this run. */
+  /** The chat view: a refused resume starts a fresh chat; any other failure shows the terminal for this run, or (an
+   * assistant without one: Codex) is a failed start. */
   private async startChat(ws: Workspace, agent: AgentId, spec: LaunchSpec, launchId: string, fresh: boolean): Promise<void> {
     const env = await this.deps.env();
     if (this.closing) return;
-    const session = this.deps.chat(agent, path.join(this.deps.configDir(ws), `chat-${agent}.json`));
+    const session = this.deps.chat(agent, path.join(this.deps.configDir(ws), `chat-${agent}.json`), ws);
     session.on("event", (seq: number, e: ChatEvent) => this.emit("chat", seq, e));
     session.on("chat-id", (id: string) => { void this.saveChatFor(ws, agent, id); });
-    session.on("turn-end", () => { void this.deps.turns.endTurn(agent, {}, launchId).catch(() => {}); });
+    session.on("turn-end", (e?: { turn?: string | null }) => {
+      void this.deps.turns.endTurn(agent, {}, launchId, { history: e?.turn ?? null }).catch(() => {});
+    });
     session.on("permission", (p: { id: string; title: string }) => this.emit("permission", p));
     // Its first report can come before start() resolves: a session still starting counts as this one.
     session.on("tools", (servers: unknown) => { if (this.chat === session || this.starting === session) this.emit("tools", servers); });
@@ -269,7 +291,7 @@ export class AgentRunner extends EventEmitter {
       if (this.chat !== session) return;
       this.chat = null;
       this.exitedChat = session;
-      void this.deps.turns.agentExited();
+      void this.deps.turns.agentExited(session.cutOff);
       this.emit("exited", e);
     });
     this.starting = session;
@@ -285,6 +307,7 @@ export class AgentRunner extends EventEmitter {
         this.emit("notice", "Couldn't reopen this set's last chat, so the assistant started a new one.");
         return this.startNow(ws, agent, true, "chat");
       }
+      if (!hasTerminalView(agent)) throw e;
       this.emit("notice", `Couldn't open the chat view for ${AGENT_NAMES[agent]} (${e?.message ?? e}). Showing the terminal instead.`);
       this.emit("failed", "chat_view_failed", e);
       return this.startNow(ws, agent, fresh || !spec.chat?.resumeId, "terminal"); // never resume an id that was only just made up
@@ -313,6 +336,54 @@ export class AgentRunner extends EventEmitter {
     saveChat(ws, agent, chatId);
     // Live writes into the set it has open now: only that set may take this id.
     if (this.liveHas(ws)) await this.deps.live.saveChatInSet(agent, chatId).catch(() => {});
+  }
+
+  /** Claude Code's prompt hook in the terminal view: a turn starts. One left open (stopped with Esc, which sends no
+   * end, or by a restart) is recorded first; returns the id its record carries (null: none was open). */
+  terminalPrompt(launch: string | null): string | null {
+    return this.termFor(launch) ? this.termBegin() : null;
+  }
+
+  /** A turn's end in the terminal view: what it changed in the work folder becomes one action in History. Returns the
+   * id its record carries (null: no turn of this assistant's was open). */
+  terminalTurnEnd(launch: string | null): string | null {
+    if (!this.termFor(launch)) return null;
+    const ended = this.termEnd();
+    if (this.term?.agent !== "claude") this.termBegin();
+    return ended;
+  }
+
+  /** The terminal view's record, for a hook from the assistant running now (not one the app replaced). */
+  private termFor(launch: string | null) {
+    return this.session && (!launch || launch === this.launchId) ? this.term : null;
+  }
+
+  /** Returns the id the turn left open carries (recorded now), or null. */
+  private termBegin(): string | null {
+    const t = this.term;
+    if (!t) return null;
+    const left = t.turn;
+    t.failed = false;
+    t.turn = crypto.randomUUID();
+    const open = { source: t.agent, tool: "terminal", title: "Changes made in the terminal", turn: t.turn };
+    if (!t.steps.begin(open)) this.termFailed();
+    return left;
+  }
+
+  /** Returns the id the ended turn's record carries, or null when none was open. */
+  private termEnd(): string | null {
+    const t = this.term;
+    if (!t) return null;
+    const ended = t.turn;
+    t.turn = null;
+    if (!t.steps.end()) this.termFailed();
+    return ended;
+  }
+
+  private termFailed(): void {
+    if (!this.term || this.term.failed) return;
+    this.term.failed = true;
+    this.emit("notice", NOT_RECORDED);
   }
 
   write(data: string): void { this.session?.write(data); }

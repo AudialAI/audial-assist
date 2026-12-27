@@ -13,6 +13,8 @@ asarUnpack:
 extraResources:
   - from: resources/python
     to: python
+  # audial-hook (the agents' turn events) and audial-gate (the fence's gate before Claude Code's file edits). The gate
+  # must ship: Claude Code lets an edit go on when its hook command can't be run (scripts/release.mjs checks it's there).
   - from: resources/hooks
     to: hooks
   - from: resources/templates

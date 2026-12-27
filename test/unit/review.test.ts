@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { buildLaunch } from "../../src/main/agents/launch";
 import { validChatId } from "../../src/main/agents/chatid";
 import { TurnTracker } from "../../src/main/hub/turns";
-import { hookCommand, loadManifest, mcpServers } from "../../src/main/mcp/servers";
+import { gateCommand, hookCommand, loadManifest, mcpServers } from "../../src/main/mcp/servers";
 import { setIdentityAction } from "../../src/main/workspace";
 import type { AgentId, LaunchContext } from "../../src/shared/types";
 import { tmpdir } from "./helpers";
@@ -29,7 +29,7 @@ function ctx(agent: AgentId, resumeId: string | null): LaunchContext {
   const dir = path.join(home, "ws");
   return { agent, agentPath: `/bin/${agent}`, freedom: "free", resumeId, newSessionId: null,
     workspace: { id: "w", dir, exportsDir: path.join(dir, "exports"), state: { setId: "w", name: "S", chats: {} } },
-    servers: mcpServers("/tmp/h.sock", "0"), manifest: loadManifest(), hook: hookCommand(), appSocket: "/tmp/h.sock", presetsDir: "/p", configDir: "/cfg" };
+    servers: mcpServers("/tmp/h.sock", "0"), manifest: loadManifest(), hook: hookCommand(), gate: gateCommand(), appSocket: "/tmp/h.sock", presetsDir: "/p", configDir: "/cfg" };
 }
 
 test("a hostile resume id never reaches the command line", () => {
@@ -44,15 +44,15 @@ class StubLive {
   async call(op: string, args: any = {}) { this.calls.push([op, args]); return op === "turn.end" ? this.next : null; }
 }
 
-test("a turn split by an idle gap is recorded but not undoable", async () => {
+test("a turn split by an idle gap is recorded as one turn (its undo goes through History, action by action)", async () => {
   const live = new StubLive();
   const t = new TurnTracker({ live, agent: () => "claude" });
   t.onToolEvent({ type: "tool", phase: "start", call: 1, tool: "set_tracks", title: "Set tracks", kind: "write", ts: 1 });
   live.next = { id: "t2", ids: ["t1", "t2"], changed: true, writes: 3 };
   await t.endTurn("claude", {});
-  expect(t.turns[0].liveTurnId).toBeNull();
-  expect(t.turns[0].split).toBe(true);
-  expect(t.undoableId()).toBeNull();
+  expect(t.turns).toHaveLength(1);
+  expect(t.turns[0]).toMatchObject({ changed: true, cards: [{ tool: "set_tracks" }] });
+  expect(t.turns[0].endedAt).toBeDefined();
 });
 
 test("a stale hook from an agent the app already replaced is ignored", async () => {

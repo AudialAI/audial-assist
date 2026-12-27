@@ -1,0 +1,19 @@
+#!/bin/sh
+# Audial Assist: asks the app whether Claude Code may make a file edit (its PreToolUse hook for Edit, Write, MultiEdit
+# and NotebookEdit). Usage: audial-gate <agent> <event>, with the hook's JSON on stdin. The app's reply is printed as
+# it is: empty lets the edit go on, otherwise it is the hook's deny. Unlike audial-hook this fails closed: with no app
+# to ask (no socket, curl failing, an error or no answer in 5 s) the edit is refused, exit 2 with the reason on stderr.
+agent="$1"
+event="$2"
+refuse() {
+  printf '%s\n' "Assist lets you change files only in this set's work folder, so every change can be undone. To save, move, rename or remove a file anywhere else, use the files tool." >&2
+  exit 2
+}
+[ -n "$AUDIAL_APP_SOCKET" ] || refuse
+[ -S "$AUDIAL_APP_SOCKET" ] || refuse
+# /usr/bin/curl, never one found on PATH: a relative folder there would be read from the hook's folder, the work
+# folder, where the agent can write.
+reply="$(/usr/bin/curl -sf --max-time 5 --unix-socket "$AUDIAL_APP_SOCKET" -H 'content-type: application/json' \
+  --data-binary @- "http://hub/hook/$agent/$event?launch=${AUDIAL_LAUNCH_ID:-}" 2>/dev/null)" || refuse
+printf '%s' "$reply"
+exit 0

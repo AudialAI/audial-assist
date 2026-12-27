@@ -10,10 +10,10 @@ import anyio
 from mcp.server.mcpserver import Context
 from pydantic import Field
 
-from audial_live import audio_io, placement
+from audial_live import audio_io, placement, undo_store
 from audial_live.client import LiveError
 from audial_live.midi_io import MidiTrack, read_midi, write_midi
-from audial_live.tools._common import WRITE, Bar, Beat, ClipRef, TrackRef, drop_none, guarded
+from audial_live.tools._common import WRITE, Bar, Beat, ClipRef, TrackRef, drop_none, guarded, then
 from audial_live.tools.content import for_live, gapless_note
 from audial_live.tools.tracks import track_steps
 
@@ -75,7 +75,7 @@ def register(mcp, live):
     @mcp.tool(title="Import audio files", annotations=WRITE)
     @guarded
     def import_audio(
-        files: Annotated[list[str], Field(description="Absolute paths (wav, aif, flac, mp3, ogg, m4a)")],
+        files: Annotated[list[str] | None, Field(description="Absolute paths (wav, aif, flac, mp3, ogg, m4a)")] = None,
         track: Annotated[TrackRef | None, Field(description="Put every file on this audio track (back to back); "
                                                               "omit to make one new track per file")] = None,
         bar: Bar = None,
@@ -91,6 +91,10 @@ def register(mcp, live):
             "An arrangement audio clip this file was made from (e.g. its stem): the new clip plays the same moment "
             "at every beat, following that clip's warp. bar / end_bar default to its start and end"))] = None,
         from_seconds: Annotated[float | None, Field(ge=0, description="Start this far into the file")] = None,
+        project: Annotated[str | None, Field(description=(
+            "A Live project's .als (e.g. an Audial mashup): its audio tracks (clips, warping), tempo and locators go "
+            "onto new tracks from bar. Only bar, beat and set_tempo apply"))] = None,
+        set_tempo: Annotated[bool, Field(description="project: set Live's tempo to the project's")] = True,
     ) -> dict:
         """Put audio files onto tracks — new tracks (named after the files) or one existing track — in the
         arrangement at a bar, or into a session slot. Unwarped by default: the clips span the whole file. An MP3
@@ -100,6 +104,14 @@ def register(mcp, live):
         empty bars, then reads it and the track's other clips back. If it can't land exactly, it fails and
         changes nothing."""
         L = live()
+        if project is not None:
+            if files or any(v is not None for v in (track, slot, group, end_bar, end_beat, like_clip, from_seconds)):
+                raise LiveError("BAD_ARGS", "project brings in a whole Live project: leave out files, track, slot, "
+                                            "group, end_bar, end_beat, like_clip and from_seconds")
+            from audial_live.tools.project import import_project
+            return import_project(L, project, bar, beat, set_tempo)
+        if not files:
+            raise LiveError("BAD_ARGS", "give files, or a project")
         paths = _check_files(files)
         if like_clip is not None or end_bar is not None or end_beat is not None or from_seconds is not None:
             if len(paths) != 1 or slot is not None or group:
@@ -243,10 +255,12 @@ def register(mcp, live):
                 out_tracks.append(MidiTrack(ti["name"], sorted(notes, key=lambda n: (n["start"], n["pitch"]))))
         else:
             raise LiveError("BAD_ARGS", "give clips or tracks")
-        path = write_midi(Path(file).expanduser(), out_tracks, bpm=song["tempo"],
+        target = Path(file).expanduser()
+        existed = target.exists()
+        path = write_midi(target, out_tracks, bpm=song["tempo"],
                           time_signature=(song["signature_numerator"], song["signature_denominator"]))
-        return {"file": str(path), "tracks": [{"name": t.name, "notes": len(t.notes)} for t in out_tracks],
-                "tempo": song["tempo"]}
+        return _replacing({"file": str(path), "tracks": [{"name": t.name, "notes": len(t.notes)} for t in out_tracks],
+                           "tempo": song["tempo"]}, [path] if existed else [])
 
     @mcp.tool(title="Export audio (bounce)", annotations=WRITE)
     @guarded
@@ -331,8 +345,10 @@ def register(mcp, live):
             start_s, secs = a / sr, (b - a) / sr
         else:
             start_s, secs = src["start_marker"], src["end_marker"] - src["start_marker"]
-        out = audio_io.cut(src["file_path"], Path(file).expanduser(), start_s, secs, bit_depth)
-        return dict(out, source=src["file_path"])
+        target = Path(file).expanduser()
+        existed = target.exists()
+        out = audio_io.cut(src["file_path"], target, start_s, secs, bit_depth)
+        return _replacing(dict(out, source=src["file_path"]), [target] if existed else [])
 
 
 async def _render(ctx, L, file, tracks, start_bar, end_bar, start_beat, end_beat, bit_depth, tail_seconds, tap) -> dict:
@@ -441,8 +457,9 @@ def _place_span(L, path: Path, track, bar, beat, end_bar, end_beat, like_clip, f
     except BaseException as e:
         # a clip left behind, or one Undo would bring back, still needs its audio
         if isinstance(e, LiveError) and ("Couldn't take away" in e.message or "Live changed" in e.message):
-            e.message += f" {KEPT_FILE} {file}."
+            e.message = then(e.message, f"{KEPT_FILE} {file}.")
         else:
+            undo_store.keep_before_write(file)
             file.unlink(missing_ok=True)
         raise
     out["file"] = str(file)
@@ -519,9 +536,9 @@ def _land(L, file: Path, dest: dict | None, span, warped: bool, name: str) -> di
         left = temp.run() + made.run()
         if isinstance(e, LiveError) and not left:
             if "Nothing was placed" not in e.message and "Live changed" not in e.message:
-                e.message += " Nothing was placed and nothing else changed."
+                e.message = then(e.message, "Nothing was placed and nothing else changed.")
         elif isinstance(e, LiveError):
-            e.message += " Couldn't take away " + "; ".join(left) + ": delete them by hand."
+            e.message = then(e.message, "Couldn't take away " + "; ".join(left) + ": delete them by hand.")
         raise
     left = temp.run()
     if left:
@@ -656,6 +673,13 @@ def _copy_in(L, prep: dict, dest: dict, span, made: _Cleanup) -> dict:
                        "unchanged"}
 
 
+def _replacing(result: dict, replaced: list[Path]) -> dict:
+    """An export's result, with the files it wrote over (their old versions are kept, so Undo can bring them back)."""
+    if replaced:
+        result["replaced"] = [str(p) for p in replaced]
+    return result
+
+
 def _export_span(L, clip, file, bit_depth, start_bar, end_bar, start_beat, end_beat) -> dict:
     tempo = float(L.song(fresh=True)["tempo"])
     info = L.call("clip.info", clip=L.clip_spec(clip), warp_markers=True)
@@ -668,9 +692,12 @@ def _export_span(L, clip, file, bit_depth, start_bar, end_bar, start_beat, end_b
     except ValueError as e:
         raise LiveError("BAD_ARGS", f"Can't export those bars of '{info.get('name')}': {e}.") from e
     src = info.get("file_path") or ""
-    out = audio_io.cut(src, Path(file).expanduser(), span.secs[0], span.seconds, bit_depth)
-    return dict(out, source=src, start_bar=L.to_bar(span.start), end_bar=L.to_bar(span.end),
-                bpm=round(span.bpm, 3), seconds_in_file=[round(span.secs[0], 4), round(span.secs[1], 4)])
+    target = Path(file).expanduser()
+    existed = target.exists()
+    out = audio_io.cut(src, target, span.secs[0], span.seconds, bit_depth)
+    return _replacing(dict(out, source=src, start_bar=L.to_bar(span.start), end_bar=L.to_bar(span.end),
+                           bpm=round(span.bpm, 3), seconds_in_file=[round(span.secs[0], 4), round(span.secs[1], 4)]),
+                      [target] if existed else [])
 
 
 def _brief(L, info: dict | None) -> dict | None:
@@ -806,6 +833,7 @@ def _cleanup_export(L, saved: dict, saved_arms: dict, refs: list | None = None, 
 
 def _export_finish(L, plan: dict, bit_depth: str, error: Exception | None) -> dict:
     files = []
+    replaced: list[Path] = []
     try:
         if error is not None:
             raise error
@@ -825,13 +853,15 @@ def _export_finish(L, plan: dict, bit_depth: str, error: Exception | None) -> di
             else:
                 offset = src.get("start_marker", 0.0)
             seconds = (plan["rec_end"] - plan["start"]) * 60.0 / plan["tempo"]
+            if target.exists():
+                replaced.append(target)
             out = audio_io.cut(src["file_path"], target, offset, seconds, bit_depth)
             out.update(source=name, take=src["file_path"], recorded_from_bar=L.to_bar(take["start_time"]))
             files.append(out)
     finally:
         _cleanup_export(L, plan["saved"], plan["saved_arms"], plan["refs"], plan.get("saved_solos"), plan.get("selected"))
-    return {"files": files, "start_bar": L.to_bar(plan["start"]), "end_bar": L.to_bar(plan["end"]),
-            "seconds": (plan["end"] - plan["start"]) * 60.0 / plan["tempo"]}
+    return _replacing({"files": files, "start_bar": L.to_bar(plan["start"]), "end_bar": L.to_bar(plan["end"]),
+                       "seconds": (plan["end"] - plan["start"]) * 60.0 / plan["tempo"]}, replaced)
 
 
 _ = drop_none

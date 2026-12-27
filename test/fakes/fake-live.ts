@@ -32,6 +32,13 @@ export class FakeLive {
   turnSeq = 0;
   /** The arrangement for the Align picker: tracks by index (track.info / clip.info answer from it). */
   tracks: { ref: number; name: string; kind: "audio" | "midi" | "group"; clips: [number, number][]; clipNames?: string[] }[] = [];
+  /** The set as undo.apply finds it: each value by "<track name>/<path>", the place a recorded change names. One that
+   * isn't here can't be found (a conflict Undo anyway can't override). */
+  values: Record<string, unknown> = {};
+  /** What undo.kept lists (Assist's muted tracks and switched-off devices); undo.purge_kept removes from it. */
+  kept: { tracks: any[]; devices: any[] } = { tracks: [], devices: [] };
+  /** The next undo.apply puts the values back, then fails with this (PARTLY, NOT_RECORDED: Live stopped or couldn't read). */
+  applyFails: { code: string; message: string; data?: unknown } | null = null;
 
   constructor(public sessionFile: string) {
     this.handlers = {
@@ -62,7 +69,8 @@ export class FakeLive {
       },
       "dev.reload": () => { if (this.reloadsTo) this.scriptVersion = this.reloadsTo; return { reloading: true }; },
       "dev.stats": () => ({ script_version: this.scriptVersion }),
-      "mirror.mark": () => { this.mirrorDuring = []; return { version: 0, tracks: 0 }; },
+      // around an undo (hold, keep) what is kept to be said stays, as ops_mirror.py does
+      "mirror.mark": (a) => { if (!a.hold && !a.keep) this.mirrorDuring = []; return { version: 0, tracks: 0 }; },
       "mirror.turn_end": () => {
         this.mirrorDuring = [...this.mirrorDuring, ...this.duringAtTurnEnd];
         this.duringAtTurnEnd = [];
@@ -84,6 +92,20 @@ export class FakeLive {
         throw { code: "NOT_FOUND", message: "no clip" };
       },
       "context.get": () => ({ ...this.state, clip_notes: null }),
+      "undo.begin": (a) => ({ action: a.action }),
+      "undo.end": () => ({ changes: [], units: 0, untracked: 0 }),
+      "undo.apply": (a) => this.undoApply(a),
+      "undo.kept": () => this.kept,
+      "undo.purge_kept": (a) => {
+        const same = (x: any) => (y: any) => JSON.stringify(x) === JSON.stringify(y);
+        const out = { removed: [] as any[], gone: [] as any[] };
+        for (const x of a.items ?? []) {
+          const list = "device" in x ? this.kept.devices : this.kept.tracks;
+          const i = list.findIndex(same(x));
+          if (i >= 0) { list.splice(i, 1); out.removed.push(x); } else out.gone.push(x);
+        }
+        return out;
+      },
       batch: (a) => ({
         steps: Object.fromEntries((a.steps as any[]).map((s, i) => {
           let r: unknown = null;
@@ -92,6 +114,33 @@ export class FakeLive {
         })),
       }),
     };
+  }
+
+  /** Live's undo.apply for set changes: each value must be as Assist left it (else a conflict, which only force
+   * overrides), then goes back, newest first. The reply is the undo's own changes, so applying those is Redo. */
+  private undoApply(a: any): any {
+    const changes: any[] = a.changes ?? [];
+    const key = (c: any) => `${c.at?.track?.name}/${c.path}`;
+    const what = (c: any) => `${c.at?.track?.name}: ${c.path === "mixer_device.volume.value" ? "volume" : c.path}`;
+    const conflicts = changes.flatMap((c) => {
+      if (!(key(c) in this.values)) return [{ what: what(c), why: "Assist can't find it now, so it can't put it back.", forceable: false, path: c.path }];
+      const now = this.values[key(c)];
+      return now === c.after ? [] : [{ what: what(c), why: `it's ${now} now, not ${c.after} as Assist left it`, forceable: true, path: c.path }];
+    });
+    const forceable = conflicts.every((c) => c.forceable);
+    if (conflicts.length && (!forceable || a.check || !a.force)) {
+      throw { code: "CHANGED", message: "What this would undo changed since, so nothing was undone.", data: { conflicts, forceable } };
+    }
+    if (a.check) return { ok: true, changes: null };
+    const out = [...changes].reverse().map((c) => {
+      const now = this.values[key(c)];
+      this.values[key(c)] = c.before;
+      return { ...c, before: now, after: c.before };
+    });
+    const fails = this.applyFails;
+    this.applyFails = null;
+    if (fails) throw fails;
+    return { ok: true, changes: out };
   }
 
   private trackInfo(i: number): any {
@@ -170,7 +219,7 @@ export class FakeLive {
     try {
       reply({ ok: true, result: h(msg.args || {}, c) });
     } catch (e: any) {
-      reply({ ok: false, error: { code: e.code ?? "LIVE_ERROR", message: e.message ?? String(e) } });
+      reply({ ok: false, error: { code: e.code ?? "LIVE_ERROR", message: e.message ?? String(e), data: e.data } });
     }
   }
 }

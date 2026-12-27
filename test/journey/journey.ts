@@ -1,16 +1,18 @@
 // The real journey for one agent (the Phase 3 done test): the real CLI with the app's launch spec, the real MCP
 // servers, the real Live (an unsaved set).
 // - Terminal (default): the CLI in a pty. It asks for a tempo change, waits for the turn to end through the agent's own
-//   hook, undoes the turn and checks the tempo is back; then checks the chat id was saved and is used to resume. Only
-//   this harness reads the terminal (to answer first-run prompts); the app never does.
+//   hook, undoes the turn through the set's history (Undo this turn) and checks the tempo is back; then checks the chat
+//   id was saved and is used to resume. Only this harness reads the terminal (to answer first-run prompts); the app
+//   never does.
 // - Chat (--chat): the chat view's path. The runner starts a ChatSession on the agent's structured mode (a fresh chat),
-//   asks for 121 BPM, waits for the session's turn-end, checks Live, undoes through TurnTracker, then restarts (a new
-//   session resuming the saved chat id) and asks what tempo it set: the reply must say 121.
+//   asks for 121 BPM, waits for the session's turn-end, checks Live, undoes the turn through the set's history, then
+//   restarts (a new session resuming the saved chat id) and asks what tempo it set: the reply must say 121.
 // Run: AUDIAL_ROOT=<dir> ELECTRON_RUN_AS_NODE=1 electron dist/journey.js <claude|codex|opencode> [--chat]
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { prepareCodexHome, userCodexHome } from "../../src/main/agents/codex";
 import { detectAgent } from "../../src/main/agents/detect";
 import { buildLaunch } from "../../src/main/agents/launch";
 import { ClaudeChat } from "../../src/main/chat/claude";
@@ -22,14 +24,17 @@ import { startHub } from "../../src/main/hub/server";
 import { TurnTracker } from "../../src/main/hub/turns";
 import { LiveConnection } from "../../src/main/live/client";
 import { LiveMirror } from "../../src/main/live/mirror";
-import { hookCommand, loadManifest, mcpServers } from "../../src/main/mcp/servers";
-import { paths } from "../../src/main/paths";
+import { gateCommand, hookCommand, loadManifest, mcpServers } from "../../src/main/mcp/servers";
+import { paths, undoDir } from "../../src/main/paths";
 import { AgentRunner } from "../../src/main/runner";
+import { preEditReply } from "../../src/main/undo/fence";
+import { UndoStore } from "../../src/main/undo/store";
+import { agentNotes, Undoer } from "../../src/main/undo/undoer";
 import { loginShellEnv } from "../../src/main/shellenv";
 import { nodePtyFactory } from "../../src/main/terminal/nodepty";
 import { TerminalSession } from "../../src/main/terminal/session";
 import type { ChatEvent } from "../../src/shared/chat";
-import type { AgentId, LaunchSpec, Speed, Workspace } from "../../src/shared/types";
+import { hasTerminalView, type AgentId, type LaunchSpec, type Speed, type Workspace } from "../../src/shared/types";
 import { chatFor, openWorkspace } from "../../src/main/workspace";
 
 const argv = process.argv.slice(2);
@@ -48,8 +53,11 @@ const flat = (s: string) => s.replace(/\x1b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace
 const clip = (s: string, n = 120) => { const one = s.replace(/\s+/g, " ").trim(); return one.length > n ? one.slice(0, n) + "…" : one; };
 /** Chat ids are shortened in the log. */
 const short = (id: string | null | undefined) => (id ? `${id.slice(0, 8)}…` : String(id));
+/** The work folder of the set last launched in: the only place the fence's gate lets Claude Code edit files. */
+let workDir: string | null = null;
 
-/** The parts both journeys share: the login shell's env, Live, the turn tracker and the app's hub on its own socket. */
+/** The parts both journeys share: the login shell's env, Live, the turn tracker, the set's history (where the Live tool
+ * server records each change, and Undo this turn takes it back, as in the app) and the app's hub on its own socket. */
 async function connect(onChatId: (a: AgentId, chatId: string) => void) {
   fs.writeFileSync(logFile, "");
   const env = await loginShellEnv();
@@ -62,6 +70,7 @@ async function connect(onChatId: (a: AgentId, chatId: string) => void) {
     onLog: (e) => { turns.onToolEvent(e); if (e.phase === "end") say(`tool ${e.tool} ${e.ok ? "ok" : "error: " + e.error} (${e.ms} ms)`); },
     onHook: async (a, ev, payload, launch) => {
       say(`hook ${a}/${ev}`);
+      if (ev === "pre-edit") return preEditReply(payload, workDir ? [workDir] : []); // as the app answers it
       // What the app's hook returns: the Live line (and, once, the undo note).
       if (ev === "prompt") {
         const interrupted = await turns.endTurn(a, {}, launch, { late: true });
@@ -76,7 +85,17 @@ async function connect(onChatId: (a: AgentId, chatId: string) => void) {
   live.start();
   await until("Live connected with a set id", () => live.state.connected && !!live.state.set_id, 10_000);
   if (live.state.file_path) throw new Error("open an unsaved set in Live for this test");
-  return { env, p, sock, live, mirror, turns, hub, manifest: loadManifest(), servers: mcpServers(sock, "journey"),
+  const dir = undoDir(live.state.set_id!);
+  const store = new UndoStore(dir);
+  const history = new Undoer(store, live, agentNotes(store, turns), { log: say, liveChanging: () => mirror.hold(), liveChanged: () => mirror.keep() });
+  /** The newest ended turn with an action in the history: what Undo this turn takes back. */
+  const undoable = () => [...turns.turns].reverse().find((t) => t.endedAt && t.cards.some((c) => c.undoId));
+  const undoTurn = async () => {
+    const t = undoable();
+    return t ? turns.undoTurn(t.id, history) : { ok: false as const, message: "no turn to undo" };
+  };
+  return { env, p, sock, live, mirror, turns, hub, undoable, undoTurn, manifest: loadManifest(),
+    servers: mcpServers(sock, "journey", undefined, undefined, dir),
     freedom: (process.env.JOURNEY_FREEDOM as "ask" | "free" | "never") || "free",
     // The app's default speed is Fast; JOURNEY_SPEED=thorough runs with the user's own CLI settings.
     speed: (process.env.JOURNEY_SPEED === "thorough" ? "thorough" : "fast") as Speed };
@@ -95,8 +114,9 @@ async function forgetChat(ws: Workspace, live: LiveConnection): Promise<void> {
 }
 
 async function main() {
+  if (!hasTerminalView(agent)) throw new Error(`${agent} runs only in the chat view in the app: run the journey with --chat`);
   let runner!: AgentRunner;
-  const { env, p, sock, live, mirror, turns, hub, manifest, servers, freedom, speed } = await connect((a, id) => { void runner.onChatId(a, id); });
+  const { env, p, sock, live, mirror, turns, hub, undoable, undoTurn, manifest, servers, freedom, speed } = await connect((a, id) => { void runner.onChatId(a, id); });
   const tempo0 = live.state.tempo!;
   const launches: LaunchSpec[] = [];
   let out = "";
@@ -105,8 +125,9 @@ async function main() {
     makeLaunch: async (a, ws, resumeId, newSessionId) => {
       const info = await detectAgent(a, env);
       if (!info.path) throw new Error(`${a} isn't installed`);
-      const spec = buildLaunch({ agent: a, agentPath: info.path, workspace: ws, freedom, resumeId, newSessionId, speed,
-        servers, manifest, hook: hookCommand(), appSocket: sock, presetsDir: p.presetsDir, configDir: path.join(p.agentConfig, ws.id) });
+      workDir = ws.dir;
+      const spec = buildLaunch({ agent: a, agentPath: info.path, agentVersion: info.version, workspace: ws, freedom, resumeId, newSessionId, speed,
+        servers, manifest, hook: hookCommand(), gate: gateCommand(), appSocket: sock, presetsDir: p.presetsDir, configDir: path.join(p.agentConfig, ws.id) });
       // The test may pick OpenCode's model (the app uses the user's default); OpenCode takes -m provider/model.
       if (a === "opencode" && process.env.JOURNEY_OPENCODE_MODEL) spec.args.unshift("-m", process.env.JOURNEY_OPENCODE_MODEL);
       launches.push(spec);
@@ -148,13 +169,13 @@ async function main() {
   await sleep(800);
   runner.write("\r");
   await until("Live tempo 123", () => live.state.tempo === 123, 240_000);
-  await until("the turn ended through the agent's hook", () => turns.turns.some((t) => t.endedAt && t.liveTurnId), 120_000);
-  const turn = turns.turns.find((t) => t.liveTurnId)!;
+  await until("the turn ended through the agent's hook, its change in the history", () => !!undoable(), 120_000);
+  const turn = undoable()!;
   const writes = turn.cards.filter((c) => c.kind !== "read");
   say(`cards: ${turn.cards.map((c) => `${c.tool}:${c.status}`).join(", ")}`);
   if (!writes.length) throw new Error("no card for the tempo change");
-  const u = await turns.undoLatest();
-  if (!u.ok) throw new Error("undo failed: " + u.message);
+  const u = await undoTurn();
+  if (!u.ok) throw new Error("undo failed: " + ("message" in u ? u.message : `${u.conflicts.length} changed since`));
   await until(`tempo back to ${tempo0}`, () => live.state.tempo === tempo0, 5000);
   await until("chat id saved", () => !!chatFor(ws, agent), agent === "claude" ? 1000 : 30_000);
   const chat = chatFor(ws, agent)!;
@@ -186,7 +207,7 @@ function leftovers(): string[] {
 
 async function mainChat() {
   let runner!: AgentRunner;
-  const { env, p, sock, live, mirror, turns, hub, manifest, servers, freedom, speed } = await connect((a, id) => { void runner.onChatId(a, id); });
+  const { env, p, sock, live, mirror, turns, hub, undoable, undoTurn, manifest, servers, freedom, speed } = await connect((a, id) => { void runner.onChatId(a, id); });
   const tempo0 = live.state.tempo!;
   const playing0 = !!live.state.playing;
   const target = 121;
@@ -201,10 +222,14 @@ async function mainChat() {
   runner = new AgentRunner({
     terminal: () => { throw new Error("the chat journey must not fall back to the terminal"); },
     makeLaunch: async (a, ws, resumeId, newSessionId, style) => {
-      const info = await detectAgent(a, env);
+      // As the app does: Codex in the app's own Codex home, signed in through a link to the user's.
+      if (a === "codex") prepareCodexHome(p.codexHome, userCodexHome(env, os.homedir()));
+      const info = await detectAgent(a, a === "codex" ? { ...env, CODEX_HOME: p.codexHome } : env);
       if (!info.path) throw new Error(`${a} isn't installed`);
-      const spec = buildLaunch({ agent: a, agentPath: info.path, workspace: ws, freedom, resumeId, newSessionId, style, speed,
-        servers, manifest, hook: hookCommand(), appSocket: sock, presetsDir: p.presetsDir, configDir: path.join(p.agentConfig, ws.id) });
+      workDir = ws.dir;
+      const spec = buildLaunch({ agent: a, agentPath: info.path, agentVersion: info.version, workspace: ws, freedom, resumeId, newSessionId, style, speed,
+        servers, manifest, hook: hookCommand(), gate: gateCommand(), appSocket: sock, presetsDir: p.presetsDir, configDir: path.join(p.agentConfig, ws.id),
+        codexHome: p.codexHome });
       launches.push(spec);
       say(`launch ${a} (${style}, ${speed}) ${path.basename(spec.file)} ${spec.args.slice(0, 2).join(" ")} … resume ${short(resumeId)}, new ${short(newSessionId)}`);
       return spec;
@@ -288,12 +313,12 @@ async function mainChat() {
     // 1. A change in Live, and its undo through the tracker.
     r1 = await ask(`Set the tempo to ${target} BPM.`, 240_000);
     await until(`Live tempo ${target}`, () => live.state.tempo === target, 5000);
-    await until("the turn ended in the tracker with one Live undo step", () => turns.turns.some((t) => t.endedAt && t.liveTurnId), 30_000);
-    const turn = turns.turns.find((t) => t.liveTurnId)!;
+    await until("the turn ended in the tracker, its change in the history", () => !!undoable(), 30_000);
+    const turn = undoable()!;
     say(`cards: ${turn.cards.map((c) => `${c.tool}:${c.status}`).join(", ")}`);
     if (!turn.cards.some((c) => c.kind !== "read")) throw new Error("no card for the tempo change");
-    const u = await turns.undoLatest();
-    if (!u.ok) throw new Error("undo failed: " + u.message);
+    const u = await undoTurn();
+    if (!u.ok) throw new Error("undo failed: " + ("message" in u ? u.message : `${u.conflicts.length} changed since`));
     await until(`tempo back to ${tempo0}`, () => live.state.tempo === tempo0, 5000);
 
     // 2. The chat id is saved for the set (in the workspace and in Live's set).
@@ -321,7 +346,7 @@ async function mainChat() {
     // Leave Live as it was: no open turn, the tempo it had.
     try { await live.call("turn.end", {}, 10_000); } catch { /* none open */ }
     if (live.state.tempo !== tempo0) {
-      const u = await turns.undoLatest().catch(() => ({ ok: false }));
+      const u = await undoTurn().catch(() => ({ ok: false }));
       await sleep(1500);
       if (live.state.tempo !== tempo0) await live.call("lom.set", { target: "song", props: { tempo: tempo0 } }).catch(() => {});
       await sleep(1500);

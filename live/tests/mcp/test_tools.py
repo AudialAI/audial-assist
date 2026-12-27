@@ -406,6 +406,14 @@ def test_tool_definitions_are_compact():
     assert len(tools) <= 60 and size < 70_000
 
 
+def test_tool_descriptions_drop_the_source_wrapping_but_keep_paragraphs():
+    tools = {t.name: t.description for t in asyncio.run(srv.mcp.list_tools())}
+    assert not [n for n, d in tools.items() if "\n " in d or "  " in d or d != d.strip()]
+    assert tools["live_status"] == ("Is Live reachable? Versions, features, tempo, transport, focused view, and the "
+                                    "round-trip time.\nCall this first if anything fails; it explains how to switch "
+                                    "the Audial control surface on.")
+
+
 def test_analyze_audio_offline_and_recorded(tool, stack, tmp_path):
     stack.song.create_audio_track(-1)
     wav = write_wav(str(tmp_path / "a440.wav"), seconds=2.0, freq=440.0)

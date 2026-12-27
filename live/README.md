@@ -81,6 +81,12 @@ Notes on behaviour:
 - **Placing part of a file** (`import_audio` with `end_bar`, `from_seconds` or `like_clip`): cuts the bars asked for
   to a WAV beside the file, places it, and follows a reference clip's warp with a marker at every bar line. It reads
   back where the clip landed; one that didn't land as asked is muted and comes back with a `warning`.
+- **Bringing in a Live project** (`import_audio` with `project`: an `.als`, such as an Audial mashup's): each audio
+  track becomes a new track with its arrangement clips, warping and warp markers, Live's tempo is set to the
+  project's, and its locators are added (not one whose name the set already has). Samples are copied into the open
+  set's `Samples/Imported` folder (a set never saved: `Imported` in the work folder Audial Assist gives it, else they
+  are used where they are). MIDI, group and return tracks are skipped and named. Everything is checked first; if
+  anything fails part-way, what it made is taken away again.
 - **Arrangement time edits** (`arrangement_time`: delete / duplicate / insert silence) move clips on every track as
   one undo step; Live's API has no time-edit calls of its own. Edit points must fall between clips (the API can't
   split a clip); track automation and locators stay where they are.

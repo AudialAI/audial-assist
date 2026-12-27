@@ -113,7 +113,7 @@ READ_OPS = frozenset((
     "ping", "lom.get", "lom.list", "lom.dir", "find", "param.get", "set.snapshot", "song.info", "track.info",
     "clip.info", "device.info", "notes.get", "browser.roots", "browser.list", "browser.search", "audio.clip_source",
     "observe.changes", "dev.stats", "dev.python", "wait.until", "takes.wait", "turn.status",
-    "context.get", "mirror.mark", "mirror.changes", "mirror.accept", "mirror.turn_end",
+    "context.get", "mirror.mark", "mirror.changes", "mirror.accept", "mirror.turn_end", "undo.status", "undo.kept",
 ))
 
 
@@ -122,6 +122,7 @@ class Dispatcher(object):
         self.wrote = False  # set when a non-read op runs; the core clears it each tick
         self.cid = None  # the connection whose job is running
         self.before_write = None  # called as before_write(cid, op) before every non-read op (turns)
+        self.after_write = None  # called as after_write(cid, op, ok) after one (undo: did it resolve anything?)
         self.ops = dict(ops)
         self.ctx = ctx
         self.clock = clock
@@ -184,11 +185,16 @@ class Dispatcher(object):
         prev = getattr(ctx, "writing", False)
         if ctx is not None:
             ctx.writing = op not in READ_OPS  # what a write resolves is the set mirror's "touched" (lom.touch)
+        ok = False
         try:
-            return fn(ctx, args)
+            res = fn(ctx, args)
+            ok = True
+            return res
         finally:
             if ctx is not None:
                 ctx.writing = prev
+            if self.after_write is not None and op not in READ_OPS:
+                self.after_write(self.cid, op, ok)
             dt = self.clock() - t0
             st = self.op_stats.get(op)
             if st is None:

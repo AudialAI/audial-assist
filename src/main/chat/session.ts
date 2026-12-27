@@ -5,15 +5,18 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import type { Attached } from "../../shared/attach";
-import { applyChatEvent, emptyChat, settledItems, type AudialOffer, type ChatDecision, type ChatEvent, type ChatInput, type ChatItem, type ChatModel, type ChatState } from "../../shared/chat";
+import { applyChatEvent, emptyChat, settledItems, type AudialOffer, type ChatDecision, type ChatEvent, type ChatInput, type ChatItem, type ChatModel, type ChatPart, type ChatState } from "../../shared/chat";
 import type { AgentId, LaunchSpec, Speed } from "../../shared/types";
 import type { ChatAdapter, ToolServer } from "./adapter";
 import { imageMime } from "./util";
 import { quotePath } from "../../shared/attach";
 import { TurnWatch, type TurnSoFar } from "./stops";
+import { isAssistTool, NOT_RECORDED, stepTitle, type WorkSteps } from "../undo/steps";
+import { AudialCalls, audialToolOf, RESULTS_NOT_RECORDED, type ResultRecorder } from "../undo/results";
 
 /**
- * Events: "event" (seq: number, e: ChatEvent), "chat-id" (id), "turn-end" ({stopped}), "permission" ({id, title}),
+ * Events: "event" (seq: number, e: ChatEvent), "chat-id" (id), "turn-end" ({stopped, turn: the id the reply's records
+ * carry in History, or null}), "permission" ({id, title}),
  * "exit" ({code}), "tools" (servers: ToolServer[]).
  */
 /** What goes before a message: text, or text plus `sent`, called once the message has really gone. */
@@ -22,10 +25,10 @@ export type ChatContext = string | { text: string; sent?: () => void };
 /**
  * The app's own say on a permission request, by the tool it is about: the usual card (pass), an answer without one,
  * or the card that offers one of Audial's jobs to a user without a plan (`declined`: what the assistant is told if the
- * user turns it down). See main/audial/gate.ts.
+ * user turns it down). See main/audial/gate.ts. `credits`: the usual card, for one of Audial's jobs (it says so).
  */
 export type PermissionGate = (tool: string | undefined, turn?: TurnSoFar) =>
-  | { do: "pass" } | { do: "allow" } | { do: "deny"; message: string } | { do: "offer"; audial: AudialOffer; declined: string };
+  | { do: "pass"; credits?: boolean } | { do: "allow" } | { do: "deny"; message: string } | { do: "offer"; audial: AudialOffer; declined: string };
 
 /** A message sent while a reply runs. steered: handed to the assistant, which reads it after its current step. */
 interface Waiting { id: string; at: number; text: string; files: Attached[]; steered: boolean }
@@ -58,14 +61,26 @@ export class ChatSession extends EventEmitter {
   private takingBack = false;
   /** Where the turn now running starts in the items (its first user message). */
   private readonly turn = new TurnWatch();
+  /** Records what the assistant's own tools change in the set's work folder (undo/steps.ts). */
+  private readonly steps?: WorkSteps;
+  /** The turn those records belong to (its first message's id), its tool calls already recorded, and whether the chat
+   * has said that one couldn't be (a step, or Audial's results). */
+  private stepTurn: { id: string; done: Set<string>; failed: boolean; resultsFailed?: boolean } | null = null;
+  /** The id the records carry of a reply an exit or a stop cut off (null: none), for the turn tracker. */
+  cutOff: string | null = null;
+  /** Records what each of Audial's tool calls downloads (undo/results.ts). */
+  private readonly audial?: AudialCalls;
 
   /**
    * `context`: text to put before each message the assistant is sent (not shown in the chat). `steerContext`: the
    * same for a message it reads mid-reply (only the [Live] line: Live's changes then are partly the reply's own).
+   * `steps`: the set's work folder, where each of the assistant's own tool calls that changes it becomes an action.
+   * `results`: Audial's results folder, where what each of its tool calls downloads becomes an action.
    */
   constructor(opts: {
     agent: AgentId; adapter: ChatAdapter; logFile: string; now?: () => number;
-    context?: () => ChatContext | Promise<ChatContext>; steerContext?: () => string; gate?: PermissionGate;
+    context?: () => ChatContext | Promise<ChatContext>; steerContext?: () => string; gate?: PermissionGate; steps?: WorkSteps;
+    results?: ResultRecorder;
   }) {
     super();
     this.agent = opts.agent;
@@ -75,6 +90,8 @@ export class ChatSession extends EventEmitter {
     this.gate = opts.gate;
     this.context = opts.context;
     this.steerContext = opts.steerContext;
+    this.steps = opts.steps;
+    this.audial = opts.results ? new AudialCalls(opts.results) : undefined;
   }
 
   get state(): ChatState { return this.st; }
@@ -92,6 +109,7 @@ export class ChatSession extends EventEmitter {
       const items = this.load();
       if (items && items.chatId === resumeId) this.st = { ...emptyChat(), items: settledItems(items.items) };
     }
+    this.audial?.begin(); // what Audial made before the chat is no call's (each turn's start looks again)
     this.adapter.on("event", (e: ChatEvent) => this.onEvent(e));
     this.adapter.on("chat-id", (id: string) => { this.chatId = id; this.emit("chat-id", id); });
     this.adapter.on("tools", (servers: ToolServer[]) => { if (!this.dead) this.emit("tools", servers); });
@@ -118,6 +136,7 @@ export class ChatSession extends EventEmitter {
     if (e.type === "permission-done" && e.status === "denied") this.turn.denied(e.id);
     if (e.type === "permission" && this.gate) {
       const g = this.gate(e.tool, this.turn.soFar());
+      if (g.do === "pass" && g.credits) e = { ...e, credits: true };
       if (g.do === "allow") return this.adapter.answer(e.id, "once");
       if (g.do === "deny") {
         this.turn.denied(e.id);
@@ -128,12 +147,15 @@ export class ChatSession extends EventEmitter {
         e = { ...e, audial: g.audial, canAlways: false };
       }
     }
+    const recorded = e.type === "turn-end" ? this.endSteps() : null;
     this.apply(e);
     if (e.type === "tool" && e.status) this.toolEnded(e.id, e.status);
+    if (e.type === "tool" && e.status && e.status !== "running") this.recordStep(e.id);
+    if (e.type === "tool") this.audialStep(e.id, e.status, e.output);
     if (e.type === "permission") this.emit("permission", { id: e.id, title: e.title });
     if (e.type === "turn-end") {
       this.save();
-      this.emit("turn-end", { stopped: e.stopped });
+      this.emit("turn-end", { stopped: e.stopped, turn: recorded });
       this.afterReply(e.stopped);
     }
   }
@@ -143,6 +165,79 @@ export class ChatSession extends EventEmitter {
     const last = this.st.items[this.st.items.length - 1];
     const p = last?.role === "assistant" ? last.parts.find((x) => x.kind === "tool" && x.id === id) : undefined;
     if (p?.kind === "tool") this.turn.tool(id, status, p.name, p.title, p.output);
+  }
+
+  /** A turn starts: the work folder as it is now is where its steps start (one left open is recorded first). */
+  private beginSteps(id: string): void {
+    if (!this.steps && !this.audial) return;
+    this.stepTurn = { id, done: new Set(), failed: false };
+    if (this.audial && !this.audial.begin()) this.resultsFailed();
+    if (this.steps && !this.steps.begin(this.replyMeta(id))) this.stepFailed();
+  }
+
+  /** How what a reply changed outside its tool calls' ends is recorded. */
+  private replyMeta(turn: string) {
+    return { source: this.agent, tool: "reply", title: "Changes made during the reply", turn };
+  }
+
+  /** One of the assistant's own tool calls ended: what it changed in the work folder becomes one action in History.
+   * Assist's own tools keep their own records. */
+  private recordStep(id: string): void {
+    if (!this.steps) return;
+    const p = this.toolPart(id);
+    if (!p || isAssistTool(p.name)) return;
+    const t = (this.stepTurn ??= { id: crypto.randomUUID(), done: new Set(), failed: false }); // a turn the assistant began itself
+    if (t.done.has(id)) return;
+    t.done.add(id);
+    if (!this.steps.settle({ source: this.agent, tool: p.name, title: stepTitle(p.title, p.detail), turn: t.id })) this.stepFailed();
+  }
+
+  /** A tool call's row, by its name: an end that comes after a message read mid-reply also adds a row with no name. */
+  private toolPart(id: string): Extract<ChatPart, { kind: "tool" }> | undefined {
+    let p: Extract<ChatPart, { kind: "tool" }> | undefined;
+    for (let i = this.st.items.length - 1; i >= 0 && !p?.name; i--) {
+      const x = this.st.items[i].parts.find((q) => q.kind === "tool" && q.id === id);
+      if (x?.kind === "tool" && (x.name || !p)) p = x;
+    }
+    return p;
+  }
+
+  /** An event for a tool call: when one of Audial's ends, the run folder its result names becomes one action in
+   * History (undo/results.ts AudialCalls). */
+  private audialStep(id: string, status: string | undefined, output: string | undefined): void {
+    if (!this.audial) return;
+    const p = this.toolPart(id);
+    const tool = audialToolOf(p?.name);
+    if (!tool) return;
+    const ended = !!status && status !== "running";
+    if (!this.audial.event(id, tool, ended, output ?? p?.output, this.resultMeta())) this.resultsFailed();
+  }
+
+  private resultMeta() { return { source: this.agent, turn: this.stepTurn?.id ?? null }; }
+
+  /** The turn ends: anything its tool calls' ends didn't catch (a process it left running, say), and what Audial's calls
+   * still open (a stopped reply) have downloaded so far. */
+  private endSteps(): string | null {
+    const id = this.stepTurn?.id ?? null; // the turn its records carry
+    if (this.audial && !this.audial.finish(this.resultMeta())) this.resultsFailed();
+    if (!this.stepTurn) return null;
+    if (this.steps && !this.steps.end(this.replyMeta(this.stepTurn.id))) this.stepFailed();
+    this.stepTurn = null;
+    return id;
+  }
+
+  /** Said once in a turn: Audial's run happened, and only its record is missing. */
+  private resultsFailed(): void {
+    if (this.stepTurn?.resultsFailed) return;
+    if (this.stepTurn) this.stepTurn.resultsFailed = true;
+    this.apply({ type: "error", text: RESULTS_NOT_RECORDED });
+  }
+
+  /** Said once in a turn: the change has happened, and only its record is missing. */
+  private stepFailed(): void {
+    if (!this.stepTurn || this.stepTurn.failed) return;
+    this.stepTurn.failed = true;
+    this.apply({ type: "error", text: NOT_RECORDED });
   }
 
   private apply(e: ChatEvent): void {
@@ -179,6 +274,7 @@ export class ChatSession extends EventEmitter {
   private deliver(msgs: Outgoing[]): void {
     this.turn.start(msgs.map((m) => m.text));
     for (const m of msgs) this.apply({ type: "user", id: m.id, at: m.at, text: m.text, files: m.files });
+    this.beginSteps(msgs[0].id);
     const text = msgs.map((m) => m.text).filter(Boolean).join("\n\n");
     const files = msgs.flatMap((m) => m.files).filter((f, i, all) => all.findIndex((g) => g.path === f.path) === i);
     const go = (c: ChatContext) => {
@@ -225,9 +321,11 @@ export class ChatSession extends EventEmitter {
     if (i < 0 || this.dead) return;
     const [w] = this.queue.splice(i, 1);
     // read mid-reply it joins this turn; read after the reply ended it starts the next one
-    if (this.st.working) this.turn.add(w.text);
-    else this.turn.start([w.text]);
+    const starts = !this.st.working;
+    if (starts) this.turn.start([w.text]);
+    else this.turn.add(w.text);
     this.apply({ type: "user", id: w.id, at: w.at, text: w.text, files: w.files });
+    if (starts) this.beginSteps(w.id);
     // A reply runs again (Claude Code starts one for a message it read after the last one ended): hand over the rest,
     // in order, unless they're being taken back.
     if (this.takingBack) return;
@@ -388,8 +486,10 @@ export class ChatSession extends EventEmitter {
     return this.adapter.kill();
   }
 
-  /** A reply cut off (closed, or the process gone) ends as stopped, so the chat never reopens mid-reply. */
+  /** A reply cut off (closed, or the process gone) ends as stopped, so the chat never reopens mid-reply. What its turn
+   * changed is recorded (one stopped while its message waited for Live is still open too). */
   private settle(): void {
+    this.cutOff = this.endSteps();
     if (this.st.working) this.apply({ type: "turn-end", stopped: true });
   }
 

@@ -1,8 +1,10 @@
 // The assistant asks before doing something: Allow once / Always allow / Deny. "Always" lasts until the assistant
 // restarts. Once answered (or expired, after Stop), the card says what happened.
 // For a user without an Audial plan, one of Audial's jobs comes as an offer instead (main/audial/gate.ts): use a free
-// run, see Audial's tools, or have the assistant do it with Live's own tools.
+// run, see Audial's tools, or have the assistant do it with Live's own tools. A subscriber's card for one of Audial's
+// jobs says up front that Undo can't give the credits back.
 import { memo, useState } from "react";
+import { CREDITS_LINE } from "../../shared/audialTools";
 import { siteLink } from "../../shared/brand";
 import type { ChatDecision, ChatPart, PermissionStatus } from "../../shared/chat";
 import { Icon } from "../icons/Icon";
@@ -69,6 +71,7 @@ export const PermissionCard = memo(function PermissionCard({ part, onAnswer }: {
         </div>
       </div>
       {detail && <pre className="perm-detail">{detail}</pre>}
+      {part.credits && <span className="perm-ask" data-testid="perm-credits">{CREDITS_LINE}</span>}
       <div className="perm-actions">
         <button className="btn-run" disabled={sent} onClick={() => answer("once")}>Allow once</button>
         {part.canAlways && <button className="btn-quiet" disabled={sent} onClick={() => answer("always")}

@@ -14,11 +14,15 @@ export interface Paths {
   settingsFile: string;
   hubSocket: string;
   audialCredentials: string;
+  /** ~/.audial: the Audial sign-in and Live's session token. */
+  audialHome: string;
   liveSession: string;
   openAppFlag: string;
   presetsDir: string;
   /** Per-set agent config the app generates (outside the set's folder, which a sandboxed agent may write to). */
   agentConfig: string;
+  /** The app's own Codex home (CODEX_HOME), never the user's (agents/codex.ts). */
+  codexHome: string;
   logs: string;
 }
 
@@ -144,12 +148,19 @@ export function layout(o: { home: string; platform: NodeJS.Platform; env: Record
     settingsFile: P.join(appData, "settings.json"),
     hubSocket: hubAddress({ platform: o.platform, tmp: o.tmp, testHome: o.testHome }),
     audialCredentials: P.join(o.home, ".audial", "credentials.json"),
+    audialHome: P.join(o.home, ".audial"),
     liveSession: P.join(o.home, ".audial", "live", "session.json"),
     openAppFlag: P.join(o.home, ".audial", "live", "open-app.json"),
     presetsDir: P.join(userLibrary(o.home, o.platform, o.env, o.testHome), "Presets"),
     agentConfig: P.join(appData, "agents"),
+    codexHome: P.join(appData, "codex"),
     logs: o.platform === "win32" ? P.join(appData, "logs") : P.join(o.home, "Library", "Logs", APP_NAME),
   };
+}
+
+/** Where a set's undo history lives: actions/<id>.json and copies/<id>/<n> (passed to the tool server as AUDIAL_UNDO_DIR). */
+export function undoDir(setId: string): string {
+  return path.join(paths().agentConfig, setId, "undo");
 }
 
 export function paths(): Paths {
@@ -168,6 +179,16 @@ export function legacyLayout(o: { home: string; platform: NodeJS.Platform; tmp: 
 
 export function legacyPaths(): { appData: string; logs: string; hubSocket: string } | null {
   return legacyLayout({ home: homeDir(), platform: process.platform, tmp: os.tmpdir(), testHome: process.env.AUDIAL_TEST_HOME });
+}
+
+/** The installed app's own folder: the .app bundle on macOS, the install folder on Windows. Null when it runs from the
+ * repo. */
+export function installDir(o: { resourcesPath?: string; dirname: string; execPath: string; platform: NodeJS.Platform } = {
+  resourcesPath: (process as { resourcesPath?: string }).resourcesPath, dirname: __dirname, execPath: process.execPath, platform: process.platform,
+}): string | null {
+  if (!o.resourcesPath || !o.dirname.includes(".asar")) return null;
+  const P = pathFor(o.platform);
+  return o.platform === "darwin" ? P.resolve(o.resourcesPath, "..", "..") : P.dirname(o.execPath);
 }
 
 /** The app's bundled files: Contents/Resources in the packaged app, ./resources in the repo. */

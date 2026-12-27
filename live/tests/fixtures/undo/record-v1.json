@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "id": "a-1766707200000-3f9c2a",
+  "at": 1766707200000,
+  "status": "done",
+  "source": "audial-live",
+  "tool": "export_midi",
+  "title": "Export MIDI",
+  "turn": null,
+  "call": 1,
+  "files": [
+    {
+      "path": "/tmp/example/song.mid",
+      "before": {
+        "exists": true,
+        "sha256": "cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4",
+        "size": 3,
+        "copy": "copies/a-1766707200000-3f9c2a/0"
+      },
+      "after": {
+        "exists": true,
+        "sha256": "11507a0e2f5e69d5dfa40a62a1bd7b6ee57e6bcd85c67c9b8431b36fff21c437",
+        "size": 3
+      }
+    }
+  ],
+  "live": [],
+  "irreversible": [],
+  "undone": null,
+  "undoOf": null
+}

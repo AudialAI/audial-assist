@@ -6,7 +6,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from audial_live import audio_io, install
+from audial_live import audio_io, install, undo_store
 from audial_live.align import livepad
 from audial_live.client import LiveError
 from audial_live.midi_io import read_midi
@@ -41,6 +41,7 @@ def stage_preset(path: str) -> tuple[str, str]:
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / p.name
     if not dest.exists() or dest.read_bytes() != p.read_bytes():
+        undo_store.keep_before_write(dest)
         shutil.copy2(p, dest)
     return p.name, ext
 

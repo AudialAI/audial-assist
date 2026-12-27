@@ -37,3 +37,13 @@ test("once taken, the card says the free runs were used", () => {
   expect(offer({ line: "x", remaining: 4, usesAll: true }, "allowed")).toContain("Used your free runs");
   expect(offer({ line: "x", remaining: 4 }, "allowed")).toContain("Used a free run");
 });
+
+test("the credits line shows only on Audial tools", () => {
+  const card = (part: Partial<Permission>) => renderToStaticMarkup(createElement(PermissionCard, {
+    part: { kind: "permission", id: "p1", title: "Allow: Mashup", detail: "{}", status: "pending", canAlways: true, ...part }, onAnswer: () => {} }))
+    .replace(/<[^>]+>/g, " ").replace(/&#x27;|&#39;/g, "'").replace(/\s+/g, " ");
+  const line = "Uses credits. Undo can remove what this makes, but can't give the credits back.";
+  expect(card({ credits: true })).toContain(line);
+  expect(card({ title: "Allow: Run a command", detail: "ls" })).not.toContain("credits");
+  expect(card({ credits: true, status: "allowed" })).not.toContain("credits"); // once answered, a slim line
+});

@@ -6,7 +6,7 @@ import { CLIENT_ID } from "../../shared/brand";
 import type { McpServerSpec, ToolManifest } from "../../shared/types";
 import { run } from "../agents/run";
 import { which } from "../agents/which";
-import { resourcesDir } from "../paths";
+import { type Paths, installDir, paths, resourcesDir } from "../paths";
 import { withCommonBins } from "../shellenv";
 
 export const AUDIAL_MCP_VERSION = "0.15.0";
@@ -42,11 +42,19 @@ export function uvPath(): string {
 export function wheelPath(): string {
   const dir = path.join(resourcesDir(), "python");
   const wheels = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /^audial_live-.*\.whl$/.test(f)).sort() : [];
-  return path.join(dir, wheels.at(-1) ?? "audial_live-0.1.11-py3-none-any.whl");
+  return path.join(dir, wheels.at(-1) ?? "audial_live-0.1.12-py3-none-any.whl");
 }
 
 export function hookScript(): string {
   return path.join(resourcesDir(), "hooks", "audial-hook");
+}
+
+/** The fence's gate for Claude Code's file edits, as the start of a command: Claude Code adds `claude pre-edit`. macOS:
+ * the sh gate (hooks/audial-gate). Windows has no sh or curl: the Python hook in its gate mode (--gate), which fails
+ * closed the same way, run like hookCommand. */
+export function gateCommand(platform: NodeJS.Platform = process.platform): string[] {
+  if (platform !== "win32") return [path.join(resourcesDir(), "hooks", "audial-gate")];
+  return [...hookCommand(platform), "--gate"];
 }
 
 /** The hook as the start of a command (the agent adds `<agent> <event> [json]`). macOS: the sh script. Windows has no sh
@@ -63,18 +71,67 @@ export function uvSettings(env: Record<string, string>): Record<string, string> 
   return Object.fromEntries(Object.entries(env).filter(([k]) => /^UV_/.test(k) || /^XDG_(CACHE|DATA|CONFIG)_HOME$/.test(k)));
 }
 
-export function mcpServers(appSocket: string, appVersion: string, offline: OfflineFlags = ONLINE, uvEnv: Record<string, string> = {}): { live: McpServerSpec; audial: McpServerSpec } {
+/**
+ * What the Live tool server's files tool won't touch (AUDIAL_PROTECT; it also knows most of these itself). A write in
+ * any of them could take an undo away, loosen the fence, or run code outside it:
+ * - the app's data (the undo history, the Codex home, the agents' configs), its logs, and ~/.audial (the Audial
+ *   sign-in, Live's session token);
+ * - the app itself: its resources (the gate and hook scripts, the OpenCode plugin, the bundled uv and wheel) and,
+ *   installed, its install folder;
+ * - uv's cache, data and config, where `uv tool run` keeps the tool servers' code and the Python they run on;
+ * - the assistants' own settings (Claude Code, Codex, OpenCode, Claude Desktop) and what runs at login;
+ * - Live's control surfaces (<User Library>/Remote Scripts, where Live's Library.cfg says and the default one), which
+ *   load with Live, and the shell's startup files (zsh's in ZDOTDIR too), which run in every terminal.
+ * Only absolute paths: the tool refuses a list with any other.
+ */
+export function protectedPaths(o: { paths: Paths; platform: NodeJS.Platform; env: Record<string, string | undefined>;
+  resources: string; install: string | null }): string[] {
+  const P = o.platform === "win32" ? path.win32 : path.posix;
+  const { home } = o.paths;
+  const e = o.env;
+  const config = [e.XDG_CONFIG_HOME, P.join(home, ".config")].filter((x): x is string => !!x);
+  const roaming = e.APPDATA || P.join(home, "AppData", "Roaming");
+  const uv = [e.UV_CACHE_DIR, e.UV_PYTHON_INSTALL_DIR, e.UV_TOOL_DIR,
+    ...([["XDG_CACHE_HOME", [".cache"]], ["XDG_DATA_HOME", [".local", "share"]], ["XDG_CONFIG_HOME", [".config"]]] as const)
+      .flatMap(([v, d]) => [e[v] ? P.join(e[v]!, "uv") : undefined, P.join(home, ...d, "uv")]),
+    ...(o.platform === "win32" ? [P.join(e.LOCALAPPDATA || P.join(home, "AppData", "Local"), "uv"), P.join(roaming, "uv")] : [])];
+  const login = o.platform === "darwin" ? [P.join(home, "Library", "LaunchAgents")]
+    : o.platform === "win32" ? [P.join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")]
+    : config.map((c) => P.join(c, "autostart"));
+  const desktop = o.platform === "darwin" ? [P.join(home, "Library", "Application Support", "Claude")]
+    : o.platform === "win32" ? [P.join(roaming, "Claude")] : [];
+  const defaultLibrary = o.platform === "win32" ? P.join(home, "Documents", "Ableton", "User Library") : P.join(home, "Music", "Ableton", "User Library");
+  const scripts = [P.dirname(o.paths.presetsDir), defaultLibrary].map((ul) => P.join(ul, "Remote Scripts"));
+  const zsh = [".zshrc", ".zprofile", ".zshenv", ".zlogin"];
+  const shell = [...[...zsh, ".bash_profile", ".bashrc", ".profile"].map((f) => P.join(home, f)),
+    ...(e.ZDOTDIR && P.isAbsolute(e.ZDOTDIR) ? zsh.map((f) => P.join(e.ZDOTDIR!, f)) : [])];
+  const all = [o.paths.appData, o.paths.logs, o.paths.audialHome, o.resources, o.install, ...uv,
+    P.join(home, ".claude"), P.join(home, ".claude.json"), P.join(home, ".codex"), P.join(home, ".opencode"),
+    ...config.map((c) => P.join(c, "opencode")), ...desktop, ...login, ...scripts, ...shell];
+  return [...new Set(all.filter((x): x is string => !!x && P.isAbsolute(x)))];
+}
+
+const protectedNow = (uvEnv: Record<string, string>) => JSON.stringify(protectedPaths({ paths: paths(), platform: process.platform,
+  env: { ...process.env, ...uvEnv }, resources: resourcesDir(), install: installDir() }));
+
+/** `undoDir`: the set's undo history (paths.ts undoDir), where the Live tool server keeps a copy of each file before it
+ * changes it. `resultsDir`: where the Audial server downloads (undo/results.ts resultsRoot), so it is where Assist
+ * records new runs from, whatever environment the assistant gives its servers. `workDir`: the set's work folder, where
+ * the Live tool server copies the samples of a project brought into a set never saved (its own folder otherwise). */
+export function mcpServers(appSocket: string, appVersion: string, offline: OfflineFlags = ONLINE, uvEnv: Record<string, string> = {},
+  undoDir?: string, resultsDir?: string, workDir?: string): { live: McpServerSpec; audial: McpServerSpec } {
   const uv = uvPath();
   return {
     live: {
       command: uv,
       args: uvRun(offline.live, "--from", wheelPath(), "audial-live", "serve"),
-      env: { AUDIAL_APP_SOCKET: appSocket, ...uvEnv },
+      env: { AUDIAL_APP_SOCKET: appSocket, ...(undoDir ? { AUDIAL_UNDO_DIR: undoDir, AUDIAL_PROTECT: protectedNow(uvEnv) } : {}),
+        ...(workDir ? { AUDIAL_WORK_DIR: workDir } : {}), ...uvEnv },
     },
     audial: {
       command: uv,
       args: uvRun(offline.audial, `audial-mcp==${AUDIAL_MCP_VERSION}`),
-      env: { AUDIAL_CLIENT: `${CLIENT_ID}/${appVersion}`, ...uvEnv },
+      env: { AUDIAL_CLIENT: `${CLIENT_ID}/${appVersion}`, ...(resultsDir ? { AUDIAL_RESULTS_DIR: resultsDir } : {}), ...uvEnv },
     },
   };
 }

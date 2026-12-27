@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
+from audial_live import undo_store
 from audial_live.client import LiveError
 from audial_live.tools._common import DESTRUCTIVE, WRITE, TrackRef, guarded
 
@@ -26,6 +27,7 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
+    undo_store.keep_before_write(STORE)
     STORE.parent.mkdir(parents=True, exist_ok=True)
     tmp = STORE.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=1))

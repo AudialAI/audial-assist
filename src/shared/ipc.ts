@@ -4,8 +4,8 @@ import type { ChatDecision, ChatEvent, ChatModel, ChatState } from "./chat";
 import type { ReplyFile } from "./files";
 import type { QuickActionId, SentEvent, TelemetryView, UsageChoice } from "./telemetry";
 import type {
-  AgentId, AgentInfo, AlignCandidates, AudialPending, AudialStatus, ChatStyle, ExportFile, Freedom, LiveState, Notice, ProblemReport, Settings, Speed,
-  StartupGate, Turn,
+  AgentId, AgentInfo, AlignCandidates, AudialPending, AudialStatus, ChatStyle, ExportFile, Freedom, KeptItem, KeptItems, LiveState, Notice,
+  ProblemReport, PurgeResult, Settings, Speed, StartupGate, Turn, UndoEntry, UndoResult,
 } from "./types";
 
 export const CH = {
@@ -35,6 +35,11 @@ export const CH = {
   getAudialPending: "audial:pending-get",
   turns: "turns:changed",
   undoTurn: "turns:undo",
+  undoList: "undo:list",
+  undoAction: "undo:action",
+  undoChanged: "undo:changed",
+  undoKept: "undo:kept",
+  undoPurgeKept: "undo:purgeKept",
   notices: "notices:changed",
   getNotices: "notices:get",
   getTurns: "turns:get",
@@ -115,11 +120,23 @@ export interface AudialApi {
   onAudialPending(fn: (p: AudialPending | null) => void): () => void;
   /** The account, each time the app asks Audial again (after a reply that used one of its tools, for one). */
   onAudialStatus(fn: (s: AudialStatus) => void): () => void;
-  onTurns(fn: (turns: Turn[], undoableId: string | null) => void): () => void;
-  undoTurn(): Promise<{ ok: true } | { ok: false; message: string }>;
+  onTurns(fn: (turns: Turn[]) => void): () => void;
+  /** Undo this turn: each of its actions, newest first, through the history; it stops at the first that changed since. */
+  undoTurn(turnId: string): Promise<UndoResult>;
+  /** The open set's history: every action the assistant took in it (kept 30 days), newest first. */
+  listUndo(): Promise<UndoEntry[]>;
+  /** Undo one action; undoing an undo is Redo. Without `force`, something changed since comes back as conflicts and
+   * nothing is changed. */
+  undoAction(id: string, force?: boolean): Promise<UndoResult>;
+  /** What Assist keeps in the set instead of having deleted it (muted tracks, switched-off devices); null without Live. */
+  undoKept(): Promise<KeptItems | null>;
+  /** Remove those from the set for good: the actions that kept them can't be undone after. */
+  undoPurgeKept(items: KeptItem[]): Promise<PurgeResult>;
+  /** The history changed (an action was recorded or undone, or another set opened). */
+  onUndoChanged(fn: (entries: UndoEntry[]) => void): () => void;
   onNotices(fn: (n: Notice[]) => void): () => void;
   notices(): Promise<Notice[]>;
-  turns(): Promise<{ turns: Turn[]; undoableId: string | null }>;
+  turns(): Promise<{ turns: Turn[] }>;
   dismissNotice(id: string): Promise<void>;
   startSession(): Promise<void>;
   switchAgent(agent: AgentId): Promise<void>;

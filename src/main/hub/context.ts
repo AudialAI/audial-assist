@@ -30,7 +30,7 @@ export function liveContextText(s: LiveState): string {
 
 /**
  * What goes with a prompt: the [Live] line, what the producer changed in Live since the last reply (from the set
- * mirror), and, once, the note that the user undid the agent's last turn.
+ * mirror), and, once, the notes on what the user undid or redid from Assist since then (TurnTracker.takeUndoNote).
  */
 export function promptContext(s: LiveState, undoNote: string | null, changes = ""): string {
   return [liveContextText(s), changes, undoNote].filter(Boolean).join("\n");

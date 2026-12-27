@@ -1,6 +1,8 @@
 """Audio import, timed playback / recording (the basis of audio export), and waiting on a condition."""
+import math
 import os
 
+from . import ops_keep
 from .dispatch import NOT_YET, OpError, Pending
 from .lom import _safe_name, arm_states, clip_of, find_slot, find_track, resolve, restore_arms, walk
 from .ops_set import _clip_info, _track_row
@@ -12,7 +14,8 @@ def op_audio_import(ctx, a):
     """Put an audio file on a track: in the arrangement at `position` (beats) or into session `slot`.
 
     warp: true / false / omitted (Live's default). With warp=false the clip plays the raw file at its own speed and
-    spans the whole file.
+    spans the whole file. `length` (beats, above 0): at least how much of the arrangement it covers; while Assist
+    records changes, what it lands on is checked over Live's own measure of the clip (_footprint), or this when longer.
     """
     path = a.get("file")
     if not isinstance(path, str) or not os.path.isabs(path):
@@ -21,6 +24,10 @@ def op_audio_import(ctx, a):
         raise OpError("NOT_FOUND", "no file at %s" % path)
     if not path.lower().endswith(AUDIO_EXTS):
         raise OpError("BAD_ARGS", "Live can't import %s (use wav, aif, flac, mp3, ogg or m4a)" % os.path.basename(path))
+    given = a.get("length")
+    if given is not None and (isinstance(given, bool) or not isinstance(given, (int, float)) or not given > 0
+                              or math.isinf(given)):
+        raise OpError("BAD_ARGS", "length must be a number of beats above 0, got %r" % (given,))
     t = find_track(ctx, a.get("track"))
     if _bool(lambda: t.has_midi_input) or _bool(lambda: t.is_foldable):
         raise OpError("BAD_ARGS", "%r is not an audio track" % _safe_name(t))
@@ -29,6 +36,7 @@ def op_audio_import(ctx, a):
         if slot.has_clip:
             if not a.get("replace"):
                 raise OpError("BAD_ARGS", "slot %s already has a clip (pass replace=true)" % a["slot"])
+            ops_keep.check_clip(ctx, slot.clip)
             slot.delete_clip()
         if not hasattr(slot, "create_audio_clip"):
             raise OpError("LIVE_ERROR", "this Live version can't create session audio clips from a file")
@@ -38,6 +46,9 @@ def op_audio_import(ctx, a):
         if not hasattr(t, "create_audio_clip"):
             raise OpError("LIVE_ERROR", "this Live version can't create arrangement audio clips from a file")
         pos = float(a.get("position", 0.0))
+        if ops_keep.at_risk(ctx, t, pos):  # Live trims or removes what the new clip lands on
+            span = _footprint(ctx, t, path)
+            ops_keep.check_span(ctx, t, pos, pos + max(span, float(given or 0)) if span else None)
         clip = t.create_audio_clip(path, pos)
         if clip is None:
             hits = [c for c in t.arrangement_clips if abs(c.start_time - pos) < 1e-6]
@@ -56,6 +67,56 @@ def op_audio_import(ctx, a):
     if a.get("looping") is not None:
         clip.looping = bool(a["looping"])
     return _clip_info(ctx, clip)
+
+
+def _footprint(ctx, t, path):
+    """How many beats of `t`'s arrangement Live's insert of `path` covers, measured by Live: the file goes into a free
+    Session slot of `t` first and comes out again (the action made it). The clip's length or the file at the set tempo,
+    whichever is longer (Live's auto-warp guesses the file's tempo), rounded up to whole bars. None when it can't be
+    measured: then every clip after the insert counts (ops_keep.check_span)."""
+    slot = next((s for s in _try_list(lambda: t.clip_slots) if not _bool(lambda: s.has_clip)), None)
+    if slot is None or not hasattr(slot, "create_audio_clip"):
+        return None
+    song = ctx.song
+    try:
+        slot.create_audio_clip(path)
+        c = slot.clip
+        tempo = float(song.tempo)
+        secs = [_num(lambda: float(c.sample_length) / float(c.sample_rate))]
+        if _bool(lambda: c.warping):
+            beats = [_num(lambda: c.length), _num(lambda: c.loop_end - c.loop_start),
+                     _num(lambda: c.end_marker - c.start_marker)]
+        else:  # an unwarped clip's markers are in seconds
+            beats, secs = [], secs + [_num(lambda: c.end_marker - c.start_marker)]
+        beats += [x * tempo / 60.0 for x in secs if x is not None]
+        beats = [x for x in beats if x is not None and x > 0]
+        if not beats:
+            return None
+        bar = _num(lambda: song.signature_numerator * 4.0 / song.signature_denominator) or 4.0
+        return math.ceil(max(beats) / bar - 1e-6) * bar
+    except Exception:
+        return None
+    finally:
+        if _bool(lambda: slot.has_clip):
+            try:
+                slot.delete_clip()
+            except Exception:
+                pass
+
+
+def _num(fn):
+    try:
+        x = float(fn())
+    except Exception:
+        return None
+    return x if x == x else None
+
+
+def _try_list(fn):
+    try:
+        return list(fn())
+    except Exception:
+        return []
 
 
 def _full_length_unwarped(clip):
@@ -303,6 +364,10 @@ def op_play_range(ctx, a):
         raise OpError("BAD_ARGS", "end must be after start")
     record = bool(a.get("record"))
     preroll = max(0.0, float(a.get("preroll", 0.0)))
+    if not record:
+        ops_keep.changes_nothing(ctx)  # playing changes nothing in the set
+    else:
+        ops_keep.takes_land_where_read(ctx)  # recording makes takes on every armed track
     if song.is_playing:
         song.stop_playing()
     t0 = max(0.0, start - preroll)
@@ -398,7 +463,10 @@ def op_convert(ctx, a):
     try:
         if kind == "slices_to_drum_rack":
             from .lom import device_of
-            fn(song, device_of(ctx, a.get("device")))
+            dev = device_of(ctx, a.get("device"))
+            if ops_keep.recording(ctx) is not None:  # Live swaps the Simpler for the rack, on its own track
+                ops_keep.refuse("Turning a sliced Simpler into a Drum Rack")
+            fn(song, dev)
         else:
             clip = clip_of(ctx, a.get("clip"))
             if mode is None:

@@ -24,6 +24,7 @@
     "export_audio": "write",
     "export_clip_audio": "write",
     "export_midi": "write",
+    "files": "destructive",
     "generate_notes": "write",
     "get_clip": "read",
     "get_device": "read",

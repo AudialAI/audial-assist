@@ -96,3 +96,24 @@ test("first run: choose Claude, connect Live, sign in to Audial, start", async (
     await api.stop();
   }
 });
+
+test("ChatGPT while signed out of Codex: Codex signs in with its own sign-in command, in the app's own Codex home", async () => {
+  // No Codex session to answer: one could save a "don't ask again" rule, or trust a folder, in that home.
+  const home = tempHome();
+  const f = fakeBin(home);
+  const app = await launch(home, appEnv(home, f, { FAKE_CODEX_LOGGED_OUT: "1" }));
+  try {
+    const w = await app.firstWindow();
+    await w.getByRole("button", { name: "Get started" }).click();
+    await w.getByRole("button", { name: /^ChatGPT\b/ }).click();
+    await expect(w.getByRole("heading", { name: "Sign in to Codex" })).toBeVisible();
+    const steps = w.locator("ol.checklist");
+    await expect(steps).toContainText("Your browser opens ChatGPT: sign in there.");
+    await expect(steps).not.toContainText(/trust|prompt/i);
+    await w.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect.poll(() => agentStarts(f.agentLog).filter((s) => s.name === "codex").map((s) => [s.args, s.env.CODEX_HOME]))
+      .toEqual([[["login"], path.join(appDir(home), "codex")]]);
+  } finally {
+    await app.close();
+  }
+});

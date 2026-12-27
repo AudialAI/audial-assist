@@ -152,6 +152,12 @@ label.check input, label.radio input { accent-color: var(--c-solid); }
 /* A suggestion, not a warning: Audial can do a job better (main/audial/gate.ts). */
 .notice.audial-tip { background: var(--c-card); color: var(--c-fg); border-left: 3px solid var(--c-brand-green); }
 .exports { display: grid; gap: 8px; }
+.history { display: grid; gap: 6px; }
+.undo-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.undo-conflict { margin-top: 6px; padding: 8px; background: var(--c-warning-bg); display: grid; gap: 4px; }
+.undo-conflict ul { margin: 0; padding-left: 16px; overflow-wrap: anywhere; }
+.kept { display: grid; gap: 4px; margin-bottom: 8px; }
+.kept .undo-row { flex-wrap: wrap; margin-top: 0; }
 .export audio { width: 100%; height: 28px; }
 .dialog { position: fixed; top: 56px; right: 16px; width: 300px; max-height: calc(100vh - 72px); overflow-y: auto; background: var(--c-surface); border: 1px solid var(--c-line); border-radius: 0; padding: 14px; display: grid; gap: 8px; z-index: 10; }
 .dialog .radios { display: grid; gap: 8px; }

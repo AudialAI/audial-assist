@@ -7,8 +7,13 @@ import type { ChatAdapter } from "../../src/main/chat/adapter";
 import { applyChatEvent, type ChatEvent, type ChatInput } from "../../src/shared/chat";
 import type { AgentId, LaunchSpec, LiveState } from "../../src/shared/types";
 import { chatContextFor, liveContextText, PromptIds } from "../../src/main/hub/context";
-import { UNDO_NOTE } from "../../src/main/hub/turns";
+import { type ActionRecord, stateOf, UndoStore } from "../../src/main/undo/store";
+import { undoNote } from "../../src/main/undo/undoer";
+import { FolderSteps, NOT_RECORDED } from "../../src/main/undo/steps";
 import { tmpdir, WIN } from "./helpers";
+
+/** What the turn tracker hands out once after the user undid an action (from History or Undo this turn). */
+const UNDO_NOTE = undoNote({ title: "Set tempo" } as ActionRecord);
 
 class FakeAdapter extends EventEmitter implements ChatAdapter {
   sent: ChatInput[] = [];
@@ -347,7 +352,7 @@ test("permissions and turn ends are announced; exit saves and is passed on", asy
   adapter.say({ type: "permission", id: "p1", title: "Delete it", detail: "", canAlways: false });
   adapter.say({ type: "turn-end", stopped: true });
   adapter.emit("exit", { code: 1 });
-  expect(got).toEqual([{ id: "p1", title: "Delete it" }, { stopped: true }, { code: 1 }]);
+  expect(got).toEqual([{ id: "p1", title: "Delete it" }, { stopped: true, turn: null }, { code: 1 }]); // no work folder: no records
   expect(fs.existsSync(logFile)).toBe(true);
 });
 
@@ -434,7 +439,7 @@ test("codex and opencode chat messages carry the Live context and the undo note 
   const state: LiveState = { connected: true, name: "Sunrise", tempo: 120, playing: false, signature: [4, 4],
     selected_track: { index: 1, name: "Bass", kind: "midi" } };
   for (const agent of ["codex", "opencode"] as const) {
-    let note: string | null = UNDO_NOTE; // what TurnTracker hands out once after Undo this turn
+    let note: string | null = UNDO_NOTE; // what TurnTracker hands out once after an undo
     const asked: AgentId[] = [];
     const turns = { peekUndoNote: () => note, takeUndoNote: (a: AgentId) => { asked.push(a); const n = note; note = null; return n; },
       settled: async () => {} };
@@ -596,6 +601,18 @@ test("the app's gate answers Audial's jobs itself, or shows the free-run offer; 
   expect(answers.at(-1)).toEqual(["b", "deny", undefined]); // the usual card: the CLI's own "The user clicked Deny."
 });
 
+test("an Audial job's card says it uses credits; other cards don't", async () => {
+  const adapter = new FakeAdapter();
+  const gate = (tool: string | undefined) => (tool === "mcp__audial__mashup" ? { do: "pass" as const, credits: true } : { do: "pass" as const });
+  const s = new ChatSession({ agent: "claude", adapter, logFile: path.join(tmpdir(), "credits.json"), gate });
+  await s.start(spec(null), {});
+  s.send("go", []);
+  adapter.say({ type: "permission", id: "m", title: "Allow: Mashup", detail: "{}", canAlways: true, tool: "mcp__audial__mashup" });
+  adapter.say({ type: "permission", id: "b", title: "Allow: Run a command", detail: "ls", canAlways: true, tool: "Bash" });
+  const cards = s.state.items.at(-1)!.parts.filter((p) => p.kind === "permission");
+  expect(cards.map((p) => [p.id, p.kind === "permission" && p.credits === true])).toEqual([["m", true], ["b", false]]);
+});
+
 test("after a failed step, a paid job in a turn the user asked to stop on errors is refused; cleanup still asks as usual", async () => {
   // P06a: the binary .aiff Read failed (#5), then a paid split ran (#6), although the user said to stop on any error
   const { stopGate } = await import("../../src/main/audial/gate");
@@ -711,4 +728,157 @@ test("a message read after the reply ended starts a new turn; one read mid-reply
   adapter.emit("taken", id); // Claude Code starts the next reply for it
   split("p3");
   expect(answers.at(-1)).toEqual(["p3", "once", undefined]);
+});
+
+/** A set's work folder and its history, with the chat recording what the assistant's own tools change there. With
+ * `viaLink`, the app names the folder through a symbolic link (the tool server names files by their real place). */
+function withFolder(opts: { viaLink?: boolean; adapter?: FakeAdapter } = {}) {
+  process.env.AUDIAL_TEST_HOME = tmpdir();
+  const top = tmpdir();
+  fs.mkdirSync(path.join(top, "real", "work"), { recursive: true });
+  const real = path.join(top, "real", "work");
+  if (opts.viaLink) fs.symlinkSync(path.join(top, "real"), path.join(top, "link"));
+  const work = opts.viaLink ? path.join(top, "link", "work") : real;
+  const store = new UndoStore(path.join(top, "undo"));
+  const logs: string[] = [];
+  let changed = 0;
+  const steps = new FolderSteps({ dir: work, store, baseDir: path.join(top, "undo", "baseline"), log: (l) => logs.push(l), changed: () => changed++ });
+  const adapter = opts.adapter ?? new FakeAdapter();
+  const session = new ChatSession({ agent: "claude", adapter, logFile: path.join(top, "chat.json"), now: () => 1000, steps });
+  return { top, real, work, store, steps, adapter, session, logs, changed: () => changed };
+}
+/** A tool call that does `act` while it runs. */
+const call = (a: FakeAdapter, id: string, name: string, title: string, detail: string, act?: () => void) => {
+  a.say({ type: "tool", id, name, title, status: "running" });
+  a.say({ type: "tool", id, detail });
+  act?.();
+  a.say({ type: "tool", id, status: "done", output: "" });
+};
+
+test("a command that wrote in the work folder becomes one action", async () => {
+  const { work, store, adapter, session, changed } = withFolder();
+  fs.writeFileSync(path.join(work, "loop.wav"), "the producer's"); // before the message: not the assistant's
+  await session.start(spec(null), {});
+  session.send("bounce the mix", []);
+  const turn = session.state.items[0].id;
+  call(adapter, "b1", "Bash", "Run a command", "python3 mix.py\n  --out mix.wav", () => fs.writeFileSync(path.join(work, "mix.wav"), "audio"));
+  const recs = store.list();
+  expect(recs).toHaveLength(1);
+  const rec = recs[0];
+  expect(rec.source).toBe("claude");
+  expect(rec.tool).toBe("Bash");
+  expect(rec.title.startsWith("Run a command")).toBe(true);
+  expect(rec.title).toBe("Run a command: python3 mix.py --out mix.wav");
+  expect(rec.turn).toBe(turn);
+  expect(rec.files.map((f) => f.path)).toEqual([path.join(work, "mix.wav")]);
+  expect(changed()).toBe(1); // History is told
+  // A long command is clipped; a tool that changed nothing, and the turn's end, add nothing.
+  call(adapter, "b2", "Bash", "Run a command", `sox ${"in.wav ".repeat(40)}out.wav`, () => fs.writeFileSync(path.join(work, "out.wav"), "o"));
+  const long = store.list().find((r) => r.files.some((f) => f.path.endsWith("out.wav")))!;
+  expect(long.title).toHaveLength(120);
+  expect(long.title.endsWith("…")).toBe(true);
+  call(adapter, "r1", "Read", "Read a file", path.join(work, "loop.wav"));
+  const ends: unknown[] = [];
+  session.on("turn-end", (e) => ends.push(e));
+  reply(adapter);
+  expect(store.list()).toHaveLength(2);
+  // The turn's end names the turn its records carry, so Undo this turn finds them.
+  expect(ends).toEqual([{ stopped: false, turn }]);
+  expect(session.state.items.flatMap((i) => i.parts).some((p) => p.kind === "error")).toBe(false);
+});
+
+test("an export Assist's tool already recorded isn't recorded twice", async () => {
+  const { real, work, store, steps, adapter, session } = withFolder({ viaLink: true });
+  await session.start(spec(null), {});
+  session.send("export the mix", []);
+  // Assist's tool writes the export and its own record, naming the file by its real place (Python's resolve: on
+  // Windows the long names, not RUNNER~1).
+  let assistId = "";
+  call(adapter, "x1", "mcp__audial-live__export_audio", "Export audio", "{}", () => {
+    const p = path.join(fs.realpathSync.native(real), "exports", "mix.wav");
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, "audio");
+    assistId = store.newId();
+    store.write({ v: 1, id: assistId, at: Date.now(), status: "done", source: "audial-live", tool: "export_audio", title: "Export audio",
+      turn: null, call: 1, files: [{ path: p, before: { exists: false }, after: stateOf(p) }], live: [] });
+  });
+  expect(store.list().map((r) => r.id)).toEqual([assistId]); // Assist's own tool: nothing more recorded after it
+  steps.absorbRecord(assistId); // its end event's undo id, from the hub
+  call(adapter, "b1", "Bash", "Run a command", "ls exports; echo ok > notes.txt", () => fs.writeFileSync(path.join(work, "notes.txt"), "ok"));
+  reply(adapter);
+  expect(store.list()).toHaveLength(2);
+  const own = store.list().filter((r) => r.source === "claude");
+  expect(own.map((r) => r.files.map((f) => f.path))).toEqual([[path.join(work, "notes.txt")]]);
+  // Once that step is recorded, the assistant's own later change to the export is an action of its own.
+  session.send("make it louder", []);
+  call(adapter, "b2", "Bash", "Run a command", "sox mix.wav", () => fs.writeFileSync(path.join(work, "exports", "mix.wav"), "louder"));
+  expect(store.list().filter((r) => r.files.some((f) => f.path === path.join(work, "exports", "mix.wav"))).map((r) => r.source)).toEqual(["claude"]);
+});
+
+test("a step that can't be recorded says so in the chat once; the steps after it are still recorded", async () => {
+  const { top, work, store, adapter, session, logs } = withFolder();
+  const a = path.join(work, "a.txt");
+  fs.writeFileSync(a, "1");
+  await session.start(spec(null), {});
+  session.send("go", []);
+  const errors = () => session.state.items.flatMap((i) => i.parts).filter((p) => p.kind === "error");
+  fs.rmSync(path.join(top, "undo", "baseline"), { recursive: true, force: true }); // the copy to compare with is gone
+  expect(() => call(adapter, "b1", "Bash", "Run a command", "echo 22 > a.txt", () => fs.writeFileSync(a, "22"))).not.toThrow();
+  expect(errors()).toEqual([expect.objectContaining({ kind: "error", text: NOT_RECORDED })]);
+  expect(store.list()).toEqual([]);
+  expect(logs.join("\n")).toMatch(/baseline copy/); // the full reason, for a problem report
+  call(adapter, "b2", "Bash", "Run a command", "echo hi > b.txt", () => fs.writeFileSync(path.join(work, "b.txt"), "hi"));
+  expect(store.list().map((r) => r.files.map((f) => path.basename(f.path)))).toEqual([["b.txt"]]);
+  fs.rmSync(path.join(top, "undo", "baseline"), { recursive: true, force: true });
+  call(adapter, "b3", "Bash", "Run a command", "echo 333 > a.txt", () => fs.writeFileSync(a, "333"));
+  expect(errors()).toHaveLength(1); // said once in a reply
+  reply(adapter);
+  expect(errors()).toHaveLength(1);
+});
+
+test("an Assist tool that ends after a message read mid-reply is still Assist's", async () => {
+  const { work, store, adapter, session } = withFolder({ adapter: new SteerAdapter() });
+  await session.start(spec(null), {});
+  session.send("export it", []);
+  adapter.say({ type: "tool", id: "x1", name: "mcp__audial-live__export_audio", title: "Export audio", status: "running" });
+  session.send("and the stems", []);
+  adapter.emit("taken", session.state.queued[0].id); // read mid-reply: its message comes after the running row
+  fs.writeFileSync(path.join(work, "mix.wav"), "audio"); // Assist's tool keeps its own record
+  adapter.say({ type: "tool", id: "x1", status: "done", output: "" });
+  expect(store.list()).toEqual([]);
+  call(adapter, "b1", "Bash", "Run a command", "ls", () => fs.writeFileSync(path.join(work, "list.txt"), "mix.wav"));
+  expect(store.list().map((r) => r.tool)).toEqual(["Bash"]);
+});
+
+test("an assistant that exits mid-reply has what it changed recorded", async () => {
+  const { work, store, adapter, session } = withFolder();
+  await session.start(spec(null), {});
+  session.send("render it", []);
+  fs.writeFileSync(path.join(work, "half.wav"), "x"); // its command was still running
+  adapter.emit("exit", { code: 1 });
+  expect(store.list().map((r) => [r.source, r.title, r.files.map((f) => path.basename(f.path))]))
+    .toEqual([["claude", "Changes made during the reply", ["half.wav"]]]);
+  expect(session.cutOff).toBe(store.list()[0].turn); // the reply it cut off, for its turn's Undo
+});
+
+test("the assistant's in-place edit of a file Assist's tool just wrote is recorded against Assist's bytes", async () => {
+  const { work, store, steps, adapter, session } = withFolder();
+  await session.start(spec(null), {});
+  session.send("export it, then make it louder", []);
+  const p = path.join(work, "mix.wav");
+  let assistId = "";
+  call(adapter, "x1", "mcp__audial-live__export_audio", "Export audio", "{}", () => {
+    fs.writeFileSync(p, "assist's export");
+    assistId = store.newId();
+    store.write({ v: 1, id: assistId, at: Date.now(), status: "done", source: "audial-live", tool: "export_audio", title: "Export audio",
+      turn: null, call: 1, files: [{ path: p, before: { exists: false }, after: stateOf(p) }], live: [] });
+  });
+  steps.absorbRecord(assistId);
+  call(adapter, "b1", "Bash", "Run a command", "sox mix.wav --in-place", () => fs.writeFileSync(p, "louder"));
+  const own = store.list().filter((r) => r.source === "claude");
+  expect(own).toHaveLength(1);
+  expect(own[0].files.map((f) => f.path)).toEqual([p]);
+  expect(fs.readFileSync(store.copyPath(own[0].files[0].before.copy), "utf8")).toBe("assist's export");
+  reply(adapter);
+  expect(store.list()).toHaveLength(2);
 });

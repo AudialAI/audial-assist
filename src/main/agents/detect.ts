@@ -31,6 +31,13 @@ async function signedIn(id: AgentId, bin: string, env: Record<string, string>): 
   return r.code === 0 && m ? Number(m[1]) > 0 : null;
 }
 
+/** Each CLI's own sign-in command, run in the app's terminal. Claude Code signs in at the start of its own session.
+ * Codex's is `codex login`, which signs in and ends: a Codex session could save a "don't ask again" rule, or trust a
+ * folder, in the app's Codex home, which Assist's Codex would then load (agents/codex.ts). */
+export function signInArgs(id: AgentId): string[] {
+  return id === "codex" ? ["login"] : id === "opencode" ? ["auth", "login"] : [];
+}
+
 export async function detectAgent(id: AgentId, env: Record<string, string>): Promise<AgentInfo> {
   const bin = which(id, env);
   if (!bin) return { id, path: null, version: null, signedIn: null };
@@ -38,6 +45,8 @@ export async function detectAgent(id: AgentId, env: Record<string, string>): Pro
   return { id, path: bin, version: v.code === 0 ? version(v.stdout) : null, signedIn: s };
 }
 
-export function detectAgents(env: Record<string, string>): Promise<AgentInfo[]> {
-  return Promise.all(AGENTS.map((id) => detectAgent(id, env)));
+/** `envFor`: the environment each agent is checked in (Codex's names the app's own Codex home). */
+export function detectAgents(env: Record<string, string>,
+  envFor: (id: AgentId, env: Record<string, string>) => Record<string, string> = (_id, e) => e): Promise<AgentInfo[]> {
+  return Promise.all(AGENTS.map((id) => detectAgent(id, envFor(id, env))));
 }

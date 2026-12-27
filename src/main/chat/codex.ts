@@ -1,25 +1,32 @@
 // Chat adapter for Codex: drives `codex app-server` (JSON-RPC, one JSON object per line, no "jsonrpc" field) and turns
 // its threads, items and approval requests into ChatEvents.
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
+import path from "node:path";
 import { APP_NAME, CLIENT_ID } from "../../shared/brand";
 import { toolLabel, type ChatDecision, type ChatEvent, type ChatInput, type ChatModel, type ToolStatus } from "../../shared/chat";
 import type { LaunchSpec, Speed } from "../../shared/types";
+import { COMMAND_FENCE_MESSAGE, FENCE_MESSAGE, insideRoots } from "../undo/fence";
 import { ResumeFailedError, type ChatAdapter, type ToolServer } from "./adapter";
 import { onLines, spawnAgent, stopChild } from "./util";
 
 type Json = Record<string, any>;
 type Pending = { resolve: (r: Json) => void; reject: (e: Error) => void };
 type Approval =
-  | { kind: "command" | "file"; serverId: number }
+  | { kind: "file"; serverId: number }
   | { kind: "mcp"; serverId: number; tool: string };
 
 const START_TIMEOUT_MS = 60_000;
-// approvalsReviewer: a user's config could send approvals to a reviewer sub-agent instead of the producer.
-const POLICY = { approvalPolicy: "on-request", sandbox: "workspace-write", approvalsReviewer: "user" };
+// approvalsReviewer: a user's config could send approvals to a reviewer sub-agent instead of the producer. The sandbox
+// is the launch's (agents/codex.ts): workspace-write on macOS, read-only elsewhere and when the launch names none.
+const POLICY = { approvalPolicy: "on-request", approvalsReviewer: "user" };
 const ITEM_STATUS: Record<string, ToolStatus> = { completed: "done", failed: "error", declined: "denied" };
 /** The reasoning effort Fast asks for on each turn. */
 const FAST_EFFORT = "low";
+/** What the chat says, instead of a card, when the fence refuses a request (the chat has no plainer row than an error's). */
+const COMMAND_REFUSED = "The assistant asked to run a command outside this set's work folder. Assist said no, so every change can be undone.";
+const FILES_REFUSED = "The assistant asked to change files outside this set's work folder. Assist said no, so every change can be undone.";
 
 export class CodexChat extends EventEmitter implements ChatAdapter {
   private proc: ChildProcessWithoutNullStreams | null = null;
@@ -28,6 +35,10 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
   private approvals = new Map<string, Approval>();
   private always = new Set<string>();
   private fileDetail = new Map<string, string>();
+  /** Each file change's paths, every one it has named (moves' new names too); null: one it named in a way not read. */
+  private filePaths = new Map<string, string[] | null>();
+  /** Where Codex's own file changes may write (the launch's roots, else its folder). */
+  private roots: string[] = [];
   private threadId = "";
   private turnId: string | null = null;
   private model: string | null = null;
@@ -53,6 +64,8 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
   async start(spec: LaunchSpec, baseEnv: Record<string, string>): Promise<void> {
     this.speed = spec.chat?.speed ?? "thorough";
     this.cwd = spec.cwd;
+    this.roots = spec.chat?.roots ?? [spec.cwd];
+    const policy = { ...POLICY, sandbox: spec.chat?.sandbox ?? "read-only" };
     const proc = spawnAgent(spec, baseEnv);
     this.proc = proc;
     proc.stderr.resume();
@@ -76,12 +89,12 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
         let result: Json;
         if (resumeId) {
           try {
-            result = await this.request("thread/resume", { threadId: resumeId, ...POLICY, excludeTurns: true });
+            result = await this.request("thread/resume", { threadId: resumeId, ...policy, excludeTurns: true });
           } catch (e) {
             throw new ResumeFailedError((e as Error).message);
           }
         } else {
-          result = await this.request("thread/start", { cwd: spec.cwd, ...POLICY });
+          result = await this.request("thread/start", { cwd: spec.cwd, ...policy });
         }
         this.threadId = result.thread?.id ?? resumeId ?? "";
         this.model = result.model ?? null;
@@ -299,6 +312,7 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     this.turnId = null;
     this.wantInterrupt = false;
     this.approvals.clear();
+    this.filePaths.clear();
     this.steerLater = [];
     for (const id of [...this.steered]) this.unread(id); // before the turn ends, so they go after it
     this.event({ type: "turn-end", stopped });
@@ -309,13 +323,13 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
   private onServerRequest(method: string, id: number, p: Json): void {
     const permissionId = `codex-${id}`;
     if (method === "item/commandExecution/requestApproval") {
-      // The whole script, never Codex's parsed actions: those are one per sub-command (and leave out `cd`), and this
-      // approval is usually for running outside the sandbox.
-      const detail = [commandText(p), typeof p.reason === "string" && p.reason.trim() ? `Reason: ${p.reason.trim()}` : ""]
-        .filter(Boolean).join("\n\n");
-      this.approvals.set(permissionId, { kind: "command", serverId: id });
-      this.event({ type: "permission", id: permissionId, title: "Allow: Run a command", detail, canAlways: true });
+      // The fence. With the thread's policy (on-request, workspace-write or read-only) Codex asks before a command only
+      // to run it outside its sandbox, or for one it judges risky, and the request doesn't say which: Codex 0.178 has no
+      // field for it, and the model's reason is optional. So every one is refused, whatever freedom the user chose, and
+      // the command's row ends declined.
+      this.refuse(id, COMMAND_FENCE_MESSAGE, COMMAND_REFUSED);
     } else if (method === "item/fileChange/requestApproval") {
+      if (!this.filesInside(p)) return this.refuse(id, FENCE_MESSAGE, FILES_REFUSED);
       this.approvals.set(permissionId, { kind: "file", serverId: id });
       this.event({ type: "permission", id: permissionId, title: "Allow: Change files", detail: this.fileDetail.get(p.itemId) ?? p.reason ?? "", canAlways: true });
     } else if (method === "mcpServer/elicitation/request") {
@@ -323,6 +337,48 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
     } else {
       this.write({ id, error: { code: -32601, message: `Not supported by ${APP_NAME}` } });
     }
+  }
+
+  /**
+   * The fence refuses a request: Codex is told no, then why. A decline carries no reason, so the words go in as a
+   * message it reads at its next step (turn/steer, under an id of the app's own: it never shows as the user's). The chat
+   * says so in place of a card.
+   */
+  private refuse(id: number, why: string, notice: string): void {
+    this.respond(id, { decision: "decline" });
+    if (this.working) {
+      const told = { id: `fence-${crypto.randomUUID()}`, input: { text: why, images: [] } };
+      if (this.turnId) this.sendSteer(told.id, told.input);
+      else this.steerLater.push(told);
+    }
+    this.event({ type: "error", text: notice });
+  }
+
+  /** A file change whose every path (and grantRoot, if it asks for one) is inside the roots. One whose paths weren't
+   * all read, or that Codex never showed, isn't: the fence fails closed. A relative path is read from Codex's folder. */
+  private filesInside(p: Json): boolean {
+    const paths = typeof p.itemId === "string" ? this.filePaths.get(p.itemId) : null;
+    if (!paths?.length) return false;
+    const grant = p.grantRoot ?? null;
+    if (grant !== null && (typeof grant !== "string" || !grant)) return false;
+    return [...paths, ...(grant ? [grant] : [])].every((f) =>
+      (path.isAbsolute(f) || !!this.cwd) && insideRoots(path.isAbsolute(f) ? f : `${this.cwd}${path.sep}${f}`, this.roots));
+  }
+
+  /** Takes in a file change's paths (its item, or a later patch update): each change's path and any new name it moves to. */
+  private notePaths(id: unknown, changes: unknown): void {
+    if (typeof id !== "string" || !id) return;
+    const seen = this.filePaths.get(id);
+    if (seen === null) return;
+    const more: string[] = [];
+    let ok = Array.isArray(changes);
+    for (const c of ok ? (changes as unknown[]) : []) {
+      const ch = c as Json | null;
+      const to = ch?.kind?.move_path ?? ch?.kind?.movePath ?? null;
+      if (typeof ch?.path !== "string" || !ch.path || (to !== null && (typeof to !== "string" || !to))) ok = false;
+      else more.push(ch.path, ...(to ? [to] : []));
+    }
+    this.filePaths.set(id, ok ? [...(seen ?? []), ...more] : null);
   }
 
   private onElicitation(id: number, p: Json): void {
@@ -360,6 +416,9 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
         return;
       case "item/reasoning/summaryTextDelta":
         this.event({ type: "thinking", id: p.itemId, delta: p.delta ?? "" });
+        return;
+      case "item/fileChange/patchUpdated": // the changes of a patch still being written
+        this.notePaths(p.itemId, p.changes);
         return;
       case "mcpServer/startupStatus/updated": {
         const name = typeof p.name === "string" ? p.name : "";
@@ -416,6 +475,7 @@ export class CodexChat extends EventEmitter implements ChatAdapter {
       case "fileChange": {
         const detail = (item.changes ?? []).map((c: Json) => c.path).join(", ");
         this.fileDetail.set(id, detail);
+        this.notePaths(id, item.changes);
         this.event({ type: "tool", id, name: "fileChange", title: "Change files", detail, status: done ? ITEM_STATUS[item.status] ?? "done" : "running" });
         return;
       }

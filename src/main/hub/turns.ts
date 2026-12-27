@@ -1,24 +1,18 @@
-// Turns as the app shows them: the cards for each tool call between two of the agent's turn ends, and the Live turn
-// (one undo step) each turn made. Live decides whether an undo is still safe (see ops_turns.py).
+// Turns as the app shows them: the cards for each tool call between two of the agent's turn ends, and the id the
+// reply's other records carry in History. Live still groups each turn into one undo step of its own
+// (turn.begin/turn.end, ops_turns.py), but Assist undoes a turn through the set's history like any action (Undo this
+// turn: every record of the reply, newest first, undo/undoer.ts).
 import { EventEmitter } from "node:events";
-import { APP_NAME } from "../../shared/brand";
-import type { AgentId, Card, CardTarget, PlayRange, ToolEvent, Turn } from "../../shared/types";
+import type { AgentId, Card, CardTarget, PlayRange, ToolEvent, Turn, UndoEntry, UndoResult } from "../../shared/types";
+import { callRunning, turnRecords } from "../../shared/undo";
 import { validChatId } from "../agents/chatid";
 
 export interface LiveCaller { call(op: string, args?: object, timeoutMs?: number): Promise<any> }
+/** What Undo this turn goes through: the set's history (the app's Undoer). */
+export interface TurnUndoer { entries(): UndoEntry[]; undoTurn(ids: string[], force?: boolean): Promise<UndoResult> }
 
 const PLAYS = new Set(["export_audio", "export_clip_audio", "analyze_audio"]);
 const MAX_TURNS = 50;
-export const UNDO_NOTE = `[${APP_NAME}] The user undid your last turn from the app: everything it changed in Live is ` +
-  "back to how it was before. Don't make those changes again unless they ask.";
-
-const UNDO_MESSAGES: Record<string, string> = {
-  EDITED: "You've changed the set since this turn. Use Live's Undo (⌘Z) instead.",
-  NO_CHANGES: "That turn didn't change the set.",
-  TURN_OPEN: "Wait for the assistant to finish.",
-  NO_TURN: "Only the latest turn can be undone.",
-  NOT_RUNNING: "Live isn't connected.",
-};
 
 function targetOf(args: Record<string, unknown> | undefined): CardTarget | undefined {
   if (!args) return undefined;
@@ -76,10 +70,20 @@ export class TurnTracker extends EventEmitter {
   private live: LiveCaller;
   private agent: () => AgentId;
   private onTurnEnded?: (t: Turn, o: { late?: boolean }) => void | Promise<void>;
+  /** Whether the set's history holds a record of the reply's own carrying this id (its commands, file edits, Audial's
+   * results): a reply that ran no Live tool is a turn only then. */
+  private recorded: (history: string) => boolean;
   /** Turn ends still running (Live answering turn.end, then onTurnEnded): settled() waits for them. */
   private inFlight = new Set<Promise<unknown>>();
   private launch: string | null = null;
-  private undoNote: { agent: AgentId; text: string } | null = null;
+  /** Notes about the actions the user undid or redid (from History or Undo this turn), by the action's history id, for
+   * the agent that was running: its next message carries them. */
+  private actionNotes: { agent: AgentId | null; notes: Map<string, { kind: "undo" | "redo"; text: string }> } = { agent: null, notes: new Map() };
+
+  /** A call with this tool and number has started and not ended (its card is running), in any turn. */
+  callRunning(tool: string, call: number): boolean {
+    return callRunning(this.turns, tool, call);
+  }
 
   /** A turn is open in Live (its first tool call came, its end hasn't): an update's restart waits for it. */
   get inTurn(): boolean {
@@ -91,11 +95,13 @@ export class TurnTracker extends EventEmitter {
     this.launch = id;
   }
 
-  constructor(opts: { live: LiveCaller; agent: () => AgentId; onTurnEnded?: (t: Turn, o: { late?: boolean }) => void | Promise<void> }) {
+  constructor(opts: { live: LiveCaller; agent: () => AgentId; onTurnEnded?: (t: Turn, o: { late?: boolean }) => void | Promise<void>;
+    recorded?: (history: string) => boolean }) {
     super();
     this.live = opts.live;
     this.agent = opts.agent;
     this.onTurnEnded = opts.onTurnEnded;
+    this.recorded = opts.recorded ?? (() => false);
   }
 
   private newTurn(at = this.turns.length): Turn {
@@ -109,21 +115,15 @@ export class TurnTracker extends EventEmitter {
   reset(): void {
     this.turns = [];
     this.open = null;
-    this.undoNote = null;
+    this.actionNotes = { agent: null, notes: new Map() };
     this.emit("changed");
   }
 
-  /** Live restarted: the undo steps the earlier turns made are no longer Live's to undo by id. */
-  forgetLiveTurns(): void {
-    for (const t of this.turns) t.liveTurnId = null;
-    this.emit("changed");
-  }
-
-  /** What to tell this agent with its next prompt after the user undid its turn (once, and only that agent). */
-  /** The undo note, left in place (a message may still be stopped before it goes). */
+  /** What this agent's next message tells it the user undid or redid since its last one, one line per action, left in
+   * place (a message may still be stopped before it goes). */
   peekUndoNote(agent: AgentId): string | null {
-    const n = this.undoNote;
-    return n && n.agent === agent ? n.text : null;
+    if (this.actionNotes.agent !== agent || !this.actionNotes.notes.size) return null;
+    return [...this.actionNotes.notes.values()].map((n) => n.text).join("\n");
   }
 
   /** False for a hook from an agent the app has already replaced. */
@@ -131,11 +131,24 @@ export class TurnTracker extends EventEmitter {
     return !launch || !this.launch || launch === this.launch;
   }
 
+  /** The note waiting for the running agent about one action (by its history id): whether the user undid or redid it. */
+  actionNote(id: string): "undo" | "redo" | null {
+    return this.actionNotes.agent === this.agent() ? this.actionNotes.notes.get(id)?.kind ?? null : null;
+  }
+
+  /** Set the note the running agent gets with its next prompt about one action, or take it back (null). */
+  setActionNote(id: string, note: { kind: "undo" | "redo"; text: string } | null): void {
+    const agent = this.agent();
+    if (this.actionNotes.agent !== agent) this.actionNotes = { agent, notes: new Map() };
+    if (note) this.actionNotes.notes.set(id, note);
+    else this.actionNotes.notes.delete(id);
+  }
+
+  /** The notes, as peekUndoNote gives them, for the message that's going now: they're sent once. */
   takeUndoNote(agent: AgentId): string | null {
-    const n = this.undoNote;
-    if (!n || n.agent !== agent) return null;
-    this.undoNote = null;
-    return n.text;
+    const text = this.peekUndoNote(agent);
+    if (this.actionNotes.agent === agent) this.actionNotes.notes.clear();
+    return text;
   }
 
   /** Live stopped: whatever the assistant started playing is over. */
@@ -176,6 +189,7 @@ export class TurnTracker extends EventEmitter {
     card.status = e.ok ? "ok" : "error";
     card.ms = e.ms;
     card.summary = (e.ok ? e.summary : e.error) || "";
+    if (typeof e.undo?.id === "string") card.undoId = e.undo.id; // what it changed can be undone on its own
   }
 
   /** Resolves once every turn end in flight has finished, including what runs when a turn ends (the mirror's mark). */
@@ -185,16 +199,18 @@ export class TurnTracker extends EventEmitter {
 
   /**
    * End the agent's turn; resolves to the turn it ended (null: none was open). `late`: the next prompt is closing a
-   * turn that was interrupted (Esc sends no Stop hook), so the producer may have changed Live since.
+   * turn that was interrupted (Esc sends no Stop hook), so the producer may have changed Live since. `history`: the id
+   * the reply's own records carry in History (chat/session.ts, runner.ts), kept on the turn for Undo this turn.
    */
-  endTurn(agent: AgentId, payload: any, launch?: string | null, opts: { late?: boolean } = {}): Promise<Turn | null> {
+  endTurn(agent: AgentId, payload: any, launch?: string | null, opts: { late?: boolean; history?: string | null } = {}): Promise<Turn | null> {
     const p = this.endTurnNow(agent, payload, launch, opts);
     this.inFlight.add(p);
     void p.finally(() => this.inFlight.delete(p)).catch(() => {});
     return p;
   }
 
-  private async endTurnNow(agent: AgentId, payload: any, launch: string | null | undefined, opts: { late?: boolean }): Promise<Turn | null> {
+  private async endTurnNow(agent: AgentId, payload: any, launch: string | null | undefined,
+    opts: { late?: boolean; history?: string | null }): Promise<Turn | null> {
     if (launch && this.launch && launch !== this.launch) return null; // a late hook from a replaced agent
     const chatId = chatIdOf(agent, payload);
     if (chatId) this.emit("chat-id", { agent, chatId });
@@ -202,20 +218,19 @@ export class TurnTracker extends EventEmitter {
     let t = this.open;
     this.open = null;
     const at = this.turns.length;
-    let r: { id: string | null; ids?: string[]; changed: boolean } = { id: null, changed: false };
+    let r: { id: string | null; changed: boolean } = { id: null, changed: false };
     try {
       r = await this.live.call("turn.end", {}, 30_000);
     } catch {
       // Live isn't there: its turn ended when the app's connection did
     }
-    if (!t && r.id) t = this.newTurn(at);
+    // A reply that ran no Live tool still has a turn when it was recorded (its commands, file edits, Audial's results).
+    // Every reply carries an id for its records: one that only talked has none in History, and makes no turn.
+    if (!t && (r.id || (opts.history && this.recorded(opts.history)))) t = this.newTurn(at);
     if (!t) return null;
     t.endedAt = Date.now();
-    // An idle gap split the agent's turn into several Live undo steps: show it, but don't offer a partial undo.
-    const split = (r.ids?.length ?? 0) > 1;
-    t.liveTurnId = split ? null : r.id;
     t.changed = r.changed;
-    if (split) t.split = true;
+    if (opts.history) t.history = opts.history;
     this.emit("changed");
     try {
       await this.onTurnEnded?.(t, opts);
@@ -223,34 +238,29 @@ export class TurnTracker extends EventEmitter {
     return t;
   }
 
-  async agentExited(): Promise<void> {
+  /** The assistant is gone: its open turn ends. `history`: the id the records of the reply it cut off carry. */
+  async agentExited(history?: string | null): Promise<void> {
     for (const t of this.turns) {
       for (const c of t.cards) {
         if (c.status === "running") { c.status = "error"; c.summary = "The assistant stopped before this finished."; }
       }
     }
-    await this.endTurn(this.agent(), {});
+    await this.endTurn(this.agent(), {}, undefined, { history });
   }
 
-  /** The turn whose "Undo this turn" button is live, if any. */
-  undoableId(): string | null {
-    if (this.open) return null;
-    const t = [...this.turns].reverse().find((x) => x.liveTurnId);
-    return t && t.changed && !t.undone ? t.id : null;
-  }
-
-  async undoLatest(): Promise<{ ok: true } | { ok: false; message: string }> {
-    const id = this.undoableId();
+  /**
+   * Undo this turn: every action recorded during the reply (its cards', and its own commands, file edits and Audial
+   * results), newest first, through the set's history, the same as undoing each from History (and the agent hears of
+   * each the same way). It stops at the first that changed since or fails, leaving the newer ones undone; the rest
+   * can then be undone one action at a time. Any turn that has ended, however Live split it into undo steps of its own.
+   */
+  async undoTurn(id: string, history: TurnUndoer | null): Promise<UndoResult> {
     const t = this.turns.find((x) => x.id === id);
-    if (!t || !t.liveTurnId) return { ok: false, message: this.open ? UNDO_MESSAGES.TURN_OPEN : UNDO_MESSAGES.NO_TURN };
-    try {
-      await this.live.call("turn.undo", { id: t.liveTurnId }, 15_000);
-    } catch (e: any) {
-      return { ok: false, message: UNDO_MESSAGES[e?.code] ?? `Live couldn't undo that turn (${e?.message ?? e}).` };
-    }
-    t.undone = true;
-    this.undoNote = { agent: t.agent, text: UNDO_NOTE };
-    this.emit("changed");
-    return { ok: true };
+    if (!t) return { ok: false, message: "That turn isn't listed any more." };
+    if (t === this.open || !t.endedAt) return { ok: false, message: "Wait until the assistant has finished, then undo." };
+    if (!history) return { ok: false, message: "This set's history isn't open, so nothing was undone." };
+    const ids = turnRecords(t, history.entries()).map((e) => e.id);
+    if (!ids.length) return { ok: false, message: "Nothing in this turn can be undone." };
+    return history.undoTurn(ids);
   }
 }

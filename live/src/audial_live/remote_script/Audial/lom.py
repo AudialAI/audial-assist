@@ -231,7 +231,10 @@ AGENT_CLIENT = "audial-live/app"  # the assistant's MCP server
 
 def touch(ctx, obj):
     """While the assistant writes, note which track (or the song) a target belongs to: the set mirror tells the
-    producer's edits made meanwhile apart from the assistant's own (ops_mirror.op_turn_end)."""
+    producer's edits made meanwhile apart from the assistant's own (ops_mirror.op_turn_end). While the app's tool
+    server records an action for undo, what the target belongs to is read first (ops_undo)."""
+    from . import ops_undo  # here: ops_undo reads Live through modules that import this one
+    ops_undo.on_touch(ctx, obj)
     t = ctx.cache.get("mirror_touch")
     who = getattr(ctx, "current_client", None)
     if t is None or who is None or not getattr(ctx, "writing", False):  # reads touch nothing
@@ -263,7 +266,10 @@ def touch(ctx, obj):
 
 def touch_all(ctx):
     """A write whose effect can reach any track (a song-level call such as duplicate_scene, a nested property path):
-    the set mirror then reports none of this turn's changes as the producer's."""
+    the set mirror then reports none of this turn's changes as the producer's, and an action being recorded for undo
+    reads the whole set."""
+    from . import ops_undo
+    ops_undo.on_touch_all(ctx)
     t = ctx.cache.get("mirror_touch")
     who = getattr(ctx, "current_client", None)
     if t is None or who is None or not getattr(ctx, "writing", False):
@@ -340,6 +346,8 @@ def _is_target(v):
 
 
 def _find_named(items, spec, what, names=None):
+    """The item named `spec` (exactly, else ignoring case and spaces at the ends), or at index `spec`. A name of None
+    matches nothing: that item is reached by its index only."""
     if isinstance(spec, bool):
         raise OpError("BAD_ARGS", "%s must be an index or a name" % what)
     if isinstance(spec, int):
@@ -347,19 +355,38 @@ def _find_named(items, spec, what, names=None):
     if not isinstance(spec, str):
         raise OpError("BAD_ARGS", "%s must be an index or a name, got %r" % (what, spec))
     names = names or [_safe_name(x) for x in items]
-    exact = [x for x, n in zip(items, names) if n == spec]
+    exact = [x for x, n in zip(items, names) if n is not None and n == spec]
     if not exact:
         low = spec.strip().lower()
-        exact = [x for x, n in zip(items, names) if n.strip().lower() == low]
+        exact = [x for x, n in zip(items, names) if n is not None and n.strip().lower() == low]
     if len(exact) == 1:
         return exact[0]
     if len(exact) > 1:
         raise OpError("BAD_ARGS", "%d %ss are named %r; use an index" % (len(exact), what, spec))
     if spec.strip().lstrip("-").isdigit():
         return _index(items, int(spec), what)
-    close = difflib.get_close_matches(spec, names, n=3, cutoff=0.5)
+    close = difflib.get_close_matches(spec, [n for n in names if n is not None], n=3, cutoff=0.5)
     hint = (" Did you mean %s?" % ", ".join(repr(c) for c in close)) if close else ""
     raise OpError("NOT_FOUND", "no %s named %r.%s" % (what, spec, hint))
+
+
+def _track_names(items):
+    """Track names for lookups by name: one Assist deleted and kept so it can be undone (ops_keep) has none, so only
+    its id or index reaches it."""
+    from . import ops_keep  # here: ops_keep imports this module
+    return [None if ops_keep.is_kept(t) is not None else _safe_name(t) for t in items]
+
+
+def _named_track(items, spec, what, names):
+    try:
+        return _find_named(items, spec, what, names)
+    except OpError as e:
+        low = spec.strip().lower() if isinstance(spec, str) else None
+        if e.code == "NOT_FOUND" and any(n is None and _safe_name(t).strip().lower() == low
+                                         for t, n in zip(items, names)):
+            raise OpError("NOT_FOUND", "There's no %s named %r now: Assist deleted it (it's kept, muted, so that "
+                                       "can be undone)." % (what, spec))
+        raise
 
 
 def _safe_name(x):
@@ -429,7 +456,8 @@ def _find_track(ctx, spec):
             return by_id
         if by_id is False:
             try:
-                return _find_named(list(song.tracks), s, "track")  # a track really named like an id
+                items = list(song.tracks)
+                return _find_named(items, s, "track", _track_names(items))  # a track really named like an id
             except OpError:
                 raise OpError("NOT_FOUND", "There's no track %s now: it was deleted, or Live restarted since you "
                                            "read it. Call get_set for the current ids." % s)
@@ -441,13 +469,14 @@ def _find_track(ctx, spec):
             rts = list(song.return_tracks)
             if len(key) == 1 and key.isalpha():
                 return _index(rts, ord(key.upper()) - 65, "return track")
-            names = [_safe_name(t) for t in rts]
-            stripped = [re.sub(r"^[A-Z]-", "", n) for n in names]
+            names = _track_names(rts)
+            stripped = [re.sub(r"^[A-Z]-", "", n) if n is not None else None for n in names]
             try:
                 return _find_named(rts, key, "return track", names)
             except OpError:
-                return _find_named(rts, key, "return track", stripped)
-    return _find_named(list(song.tracks), spec, "track")
+                return _named_track(rts, key, "return track", stripped)
+    items = list(song.tracks)
+    return _named_track(items, spec, "track", _track_names(items))
 
 
 @_touching
@@ -799,6 +828,7 @@ def op_get(ctx, a):
 
 
 def op_set(ctx, a):
+    from . import ops_keep  # here, as ops_undo in touch
     obj = resolve(ctx, a.get("target"))
     values = a.get("props")
     if not isinstance(values, dict) or not values:
@@ -806,6 +836,7 @@ def op_set(ctx, a):
     for path, value in values.items():
         if "." in str(path) or "[" in str(path):
             touch_all(ctx)  # it reaches past the target (e.g. song + "tracks[1].mute")
+        ops_keep.before_set(ctx, obj, path)  # while Assist records: read first, and the value recorded exactly
         _set_path(ctx, obj, path, value)
     return None
 
@@ -818,17 +849,23 @@ def op_call(ctx, a):
     fn = getattr(obj, method, None)
     if fn is None or not callable(fn):
         raise OpError("NOT_FOUND", "%s has no method %r" % (type(obj).__name__, method))
-    if type(obj).__name__ == "Song" and method not in SONG_ONLY:
+    from . import ops_keep  # here, as ops_undo in touch
+    act = ops_keep.recording(ctx)
+    if act is not None:
+        ops_keep.check_call(ctx, obj, method)  # only what Assist can undo, while it records
+        ops_keep.read_first(ctx, obj)
+    song_call = type(obj).__name__ == "Song"
+    if song_call and method in ("undo", "redo") and (act is not None or turn_open(ctx)):
+        # Inside a turn Live's undo would step into the turn's own open group (or past it, into the user's edits),
+        # and inside an action it would change what nobody read. With the app, every agent write is inside both;
+        # the user undoes Assist's changes from the app.
+        raise OpError("TURN_OPEN", "Live's %s isn't available to you here: Audial Assist groups each of your "
+                                   "turns as one undo step, and the user undoes it from the app. Change things "
+                                   "back directly instead." % method)
+    if song_call and method not in SONG_ONLY:
         touch_all(ctx)
-    if type(obj).__name__ == "Song" and turn_open(ctx):
-        if method in ("begin_undo_step", "end_undo_step"):
-            return {"skipped": "turn open"}
-        if method in ("undo", "redo"):
-            # Inside a turn Live's undo would step into the turn's own open group (or past it, into the user's
-            # edits). With the app, every agent write is inside a turn; the user undoes whole turns from the app.
-            raise OpError("TURN_OPEN", "Live's %s isn't available to you here: Audial Assist groups each of your "
-                                       "turns as one undo step, and the user undoes it from the app. Change things "
-                                       "back directly instead." % method)
+    if song_call and turn_open(ctx) and method in ("begin_undo_step", "end_undo_step"):
+        return {"skipped": "turn open"}
     if method == "set_data":
         key = (a.get("args") or [None])[0]
         who = getattr(ctx, "current_client", None)
@@ -836,6 +873,8 @@ def op_call(ctx, a):
             raise OpError("FORBIDDEN", "set data under audial.* belongs to the Audial Assist app")
     args = decode(ctx, a.get("args") or [])
     kwargs = decode(ctx, a.get("kwargs") or {})
+    if act is not None:  # a device it deletes is kept; what it would replace is checked first
+        return encode(ops_keep.call(ctx, act, obj, method, fn, args, kwargs), ctx.reg)
     return encode(fn(*args, **kwargs), ctx.reg)
 
 

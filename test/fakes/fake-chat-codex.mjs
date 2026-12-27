@@ -1,5 +1,6 @@
 // A stand-in for `codex app-server`: JSON-RPC lines over stdio, scripted by the text of the user's message.
 import fs from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 export function run(_args) {
@@ -21,6 +22,7 @@ export function run(_args) {
   // The user's model_reasoning_effort (FAKE_CONFIG_EFFORT="" for none).
   const configEffort = process.env.FAKE_CONFIG_EFFORT === undefined ? "xhigh" : process.env.FAKE_CONFIG_EFFORT || null;
   let threadId = "thread-1";
+  let cwd = process.cwd(); // the thread's folder (thread/start's cwd)
   let turnCount = 0;
   let serverId = 0;
   const waiting = new Map(); // server request id -> callback(result | error)
@@ -71,10 +73,59 @@ export function run(_args) {
       ask("item/commandExecution/requestApproval", {
         kind: "command", threadId, turnId, itemId: "exec-2", command, cwd: "/tmp", commandActions,
         reason: "Needs network access to download the file.",
-      }, () => {
-        note("item/completed", { item: item("completed", { aggregatedOutput: "done", exitCode: 0 }), threadId, turnId });
-        msg("msg-d", "Downloaded.");
-        finish();
+        // As Codex 0.178 asks: it offers to save the command as an allow rule (which would run it unasked from then on).
+        proposedExecpolicyAmendment: ["/bin/zsh", "-lc", command.slice(12, -1)],
+        availableDecisions: ["accept", { acceptWithExecpolicyAmendment: { execpolicy_amendment: ["/bin/zsh", "-lc"] } }, "cancel"],
+      }, (r) => {
+        const d = r && r.decision;
+        if (d === "accept" || d === "acceptForSession") {
+          note("item/completed", { item: item("completed", { aggregatedOutput: "done", exitCode: 0 }), threadId, turnId });
+          msg("msg-d", "Downloaded.");
+          finish();
+          return;
+        }
+        // Declined: the turn goes on a moment, as Codex's does, so a message handed over now is still read in it.
+        note("item/completed", { item: item("declined"), threadId, turnId });
+        setTimeout(() => { msg("msg-d", "Not downloaded."); finish(); }, 40);
+      });
+      return;
+    }
+    if (/sandboxed/.test(text)) {
+      // An ordinary command: Codex runs it in its sandbox, in the thread's folder, without asking.
+      const item = (status, extra = {}) => ({ type: "commandExecution", id: "exec-3", command: "/bin/zsh -lc 'echo hi > out.txt'", cwd,
+        status, commandActions: [{ type: "unknown", command: "echo hi > out.txt" }], aggregatedOutput: null, exitCode: null, ...extra });
+      note("item/started", { item: item("inProgress"), threadId, turnId });
+      fs.writeFileSync(path.join(cwd, "out.txt"), "hi\n");
+      note("item/completed", { item: item("completed", { aggregatedOutput: "", exitCode: 0 }), threadId, turnId });
+      msg("msg-x", "Wrote it.");
+      finish();
+      return;
+    }
+    const patch = /patch-(in|out|move|unknown)/.exec(text);
+    if (patch) {
+      // A file change Codex asks about, as Codex 0.178 does: the item (with its changes) first, then the request, which
+      // names the item but not the paths. in: a file in the thread's folder; out: one beside it; move: a file in it
+      // renamed to beside it; unknown: a request for an item never announced.
+      const inside = path.join(cwd, "notes.txt");
+      const beside = path.join(path.dirname(cwd), "elsewhere", "song.txt");
+      const changes = { in: [{ path: inside, kind: { type: "add" }, diff: "+hi" }],
+        out: [{ path: beside, kind: { type: "add" }, diff: "+hi" }],
+        move: [{ path: inside, kind: { type: "update", move_path: beside }, diff: "" }] }[patch[1]];
+      const itemId = changes ? "patch-1" : "patch-ghost";
+      const item = (status) => ({ type: "fileChange", id: itemId, changes, status });
+      if (changes) note("item/started", { item: item("inProgress"), threadId, turnId });
+      slowTurn = true; // an interrupt while the approval is open ends the turn
+      ask("item/fileChange/requestApproval", { threadId, turnId, itemId, reason: null, grantRoot: null }, (r) => {
+        slowTurn = null;
+        const d = r && r.decision;
+        if (d === "accept" || d === "acceptForSession") {
+          note("item/completed", { item: item("completed"), threadId, turnId });
+          msg("msg-p", "Changed it.");
+          finish();
+          return;
+        }
+        if (changes) note("item/completed", { item: item("declined"), threadId, turnId });
+        setTimeout(() => { msg("msg-p", "Left it."); finish(); }, 40);
       });
       return;
     }
@@ -155,6 +206,7 @@ export function run(_args) {
     switch (m.method) {
       // Like Codex 0.171: a thread reports its effort (the user's config for a new one, its own kept one on resume).
       case "thread/start":
+        if (typeof p.cwd === "string") cwd = p.cwd;
         reply({ thread: { id: threadId }, model: "fake-model", reasoningEffort: configEffort });
         return toolStartup();
       case "thread/resume":

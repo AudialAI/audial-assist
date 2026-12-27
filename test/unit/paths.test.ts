@@ -14,6 +14,7 @@ test("macOS: Application Support, Logs, the Music folder and the hub socket in t
   expect(p.sessions).toBe("/Users/ana/Music/Audial Assist/Sessions");
   expect(p.hubSocket).toBe("/var/folders/xy/abc/T/audial-assist.sock");
   expect(p.audialCredentials).toBe("/Users/ana/.audial/credentials.json");
+  expect(p.audialHome).toBe("/Users/ana/.audial");
 });
 
 test("Windows: %APPDATA% for the app's folder and logs, a named pipe for the hub", () => {
@@ -25,6 +26,7 @@ test("Windows: %APPDATA% for the app's folder and logs, a named pipe for the hub
   expect(p.logs).toBe("C:\\Users\\Ana\\AppData\\Roaming\\Audial Assist\\logs");
   expect(p.sessions).toBe("C:\\Users\\Ana\\Music\\Audial Assist\\Sessions");
   expect(p.liveSession).toBe("C:\\Users\\Ana\\.audial\\live\\session.json");
+  expect(p.audialHome).toBe("C:\\Users\\Ana\\.audial");
   expect(p.hubSocket).toMatch(/^\\\\\.\\pipe\\audial-assist-[0-9a-f]{16}$/);
 });
 

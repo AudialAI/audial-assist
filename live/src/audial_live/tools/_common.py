@@ -17,17 +17,23 @@ DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idemp
 
 TrackRef = Annotated[
     int | str,
-    Field(description="Track id '#12' (fixed while Live is open; prefer it), index (0 = first) or exact name; also "
+    Field(description="Track id '#12' (fixed while Live is open; prefer it), index (0 = first), exact name, "
                       "'master' or 'return:A'"),
 ]
 ClipRef = Annotated[
     dict[str, Any],
-    Field(description='A clip: {"track": t, "slot": i} (session) or {"track": t, "bar": 5} / {"track": t, '
-                      '"beat": 16} (arrangement clip under that position) or {"track": t, "arrangement": i} '
-                      '(i-th arrangement clip) or {"track": t, "name": "..."}'),
+    Field(description='A clip: {"track": t, "slot": i} (session), {"track": t, "bar": 5} or {"track": t, '
+                      '"beat": 16} (the arrangement clip there), {"track": t, "arrangement": i} (the i-th one) or '
+                      '{"track": t, "name": "..."}'),
 ]
 Bar = Annotated[float | None, Field(description="Bar number, 1 = start of the song")]
-Beat = Annotated[float | None, Field(description="Position in beats (quarter notes) from the start; overrides bar")]
+Beat = Annotated[float | None, Field(description="Quarter-note beats from the start; overrides bar")]
+
+
+def then(message: str, more: str) -> str:
+    """`more` after `message`, as its own sentence: Live's own text doesn't always end with a full stop."""
+    m = message.rstrip()
+    return f"{m}{'' if not m or m.endswith(('.', '!', '?')) else '.'} {more}".lstrip()
 
 
 def _message(e: Exception) -> str:

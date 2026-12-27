@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import time
 from pathlib import Path
 
-from audial_live import __version__, install
+from audial_live import __version__, install, undo_store
 from audial_live.client import DEFAULT_SESSION, LiveClient, LiveError
 
 
@@ -121,6 +122,12 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(_doctor_json(session) if args.json else _doctor(session))
     if args.cmd == "bench":
         sys.exit(_bench(session, args.n))
+    if not os.environ.get("AUDIAL_UNDO_DIR"):
+        # Run without the app: the history is ~/.audial/undo/standalone, and nothing else prunes it.
+        try:
+            undo_store.prune(int(time.time() * 1000))
+        except OSError:
+            pass  # an old copy left over never stops the server
     from audial_live.server import run
 
     run()

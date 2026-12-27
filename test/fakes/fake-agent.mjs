@@ -8,12 +8,18 @@ const out = (s) => process.stdout.write(s);
 const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: "1.19.3" };
 if (args[0] === "--version") { out(versions[name] + "\n"); process.exit(0); }
 if (name === "claude" && args[0] === "auth") { out(`{"loggedIn": ${process.env.FAKE_CLAUDE_LOGGED_OUT ? "false" : "true"}}\n`); process.exit(0); }
-if (name === "codex" && args[0] === "login") { out("Logged in using ChatGPT\n"); process.exit(0); }
+if (name === "codex" && args[0] === "login" && args[1] === "status") {
+  if (process.env.FAKE_CODEX_LOGGED_OUT) { out("Not logged in\n"); process.exit(1); }
+  out("Logged in using ChatGPT\n"); process.exit(0);
+}
 if (name === "opencode" && args[0] === "providers") { out("└  1 credentials\n"); process.exit(0); }
 if (log) {
   fs.appendFileSync(log, JSON.stringify({ name, args, cwd: process.cwd(), pid: process.pid,
-    env: { AUDIAL_APP_SOCKET: process.env.AUDIAL_APP_SOCKET, AUDIAL_HOOK: process.env.AUDIAL_HOOK, TERM: process.env.TERM } }) + "\n");
+    env: { AUDIAL_APP_SOCKET: process.env.AUDIAL_APP_SOCKET, AUDIAL_HOOK: process.env.AUDIAL_HOOK, TERM: process.env.TERM,
+      CODEX_HOME: process.env.CODEX_HOME } }) + "\n");
 }
+// Codex's own sign-in (`codex login`): recorded above, then done, as the real one is once the browser sign-in ends.
+if (name === "codex" && args[0] === "login") { out("Successfully logged in\n"); process.exit(0); }
 const structured = (name === "claude" && args.includes("--input-format")) || (name === "codex" && args[0] === "app-server")
   || (name === "opencode" && args[0] === "serve");
 if (structured) {

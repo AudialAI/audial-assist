@@ -125,6 +125,9 @@ if (!flag("--skip-mac")) {
     const detail = spawnSync("codesign", ["-dv", "--verbose=2", app], { encoding: "utf8" }).stderr;
     if (!detail.includes(`Authority=${IDENTITY}`)) fail(`${arch} app isn't signed by ${IDENTITY}`);
     if (!/flags=.*runtime/.test(detail)) fail(`${arch} app lacks the hardened runtime`);
+    // The fence's gate (electron-builder.yml): without it Claude Code's file edits would go on unchecked.
+    const gate = path.join(app, "Contents", "Resources", "hooks", "audial-gate");
+    if (!fs.existsSync(gate) || !(fs.statSync(gate).mode & 0o111)) fail(`${arch} app lacks an executable hooks/audial-gate`);
     if (!flag("--no-notarize")) {
       run("xcrun", ["stapler", "validate", app]);
       const gk = spawnSync("spctl", ["-a", "-vvv", "-t", "exec", app], { encoding: "utf8" });

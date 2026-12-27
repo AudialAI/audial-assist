@@ -1,7 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import { beforeEach, expect, test } from "vitest";
-import { detectAgents } from "../../src/main/agents/detect";
+import { detectAgents, signInArgs } from "../../src/main/agents/detect";
 import { installCommand } from "../../src/main/agents/install";
 import { loginShellEnv, resetShellEnvCache } from "../../src/main/shellenv";
 import { cmdPath, fakeAgents, pathOf, script, SYS_PATH, tmpdir, WIN } from "./helpers";
@@ -90,4 +90,11 @@ test.skipIf(WIN)("the PATH fallback covers Node version managers and pnpm/yarn f
   const nvm = parts.filter((p) => p.includes(".nvm"));
   expect(nvm).toEqual(["v22.11.0", "v18.20.4", "v9.0.0"].map((v) => path.join(home, ".nvm/versions/node", v, "bin")));
   expect(withCommonBins({ PATH: "/usr/bin", HOME: "/nonexistent-home" }).PATH).toContain("/opt/homebrew/bin");
+});
+
+test("each agent signs in with its own sign-in command; Codex's opens no session to answer", () => {
+  // A Codex session could save a "don't ask again" rule, or trust a folder, in the app's Codex home (agents/codex.ts).
+  expect(signInArgs("codex")).toEqual(["login"]);
+  expect(signInArgs("opencode")).toEqual(["auth", "login"]);
+  expect(signInArgs("claude")).toEqual([]); // Claude Code signs in at the start of its own session
 });
