@@ -107,6 +107,8 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
 - To send some bars of a clip to an Audial tool, export just those bars with `export_clip_audio` (`start_bar`,
   `end_bar`) to `./exports` and send that file; never cut audio with shell commands. For Audio to MIDI, pass the
   export's `bpm` to `generate_midi`, then `import_midi` the result at the export's `start_bar`.
+- `generate_midi` transcribes one part: pass `stem` (`bass`, `drums`, `vocals` or `other`) for the part asked for. Give
+  it that part on its own; with a full song, split it with `stem_split` first and send the stem.
 - Jobs on a whole song (stems, sample packs) take a few minutes; say so before you start. A sample pack from a file
   makes an analysis and stems first. Before you use a sample pack's sounds, check it has the ones asked for (a snare,
   say); if one is missing, say so and name what it has, rather than picking another sound yourself.
