@@ -5,7 +5,10 @@ import fs from "node:fs";
 const [name, ...args] = process.argv.slice(2);
 const log = process.env.FAKE_AGENT_LOG;
 const out = (s) => process.stdout.write(s);
-const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: process.env.FAKE_OPENCODE_VERSION || "1.19.3" };
+const ocVersion = process.env.FAKE_OPENCODE_VERSION || "1.19.3";
+// OpenCode 2 (and later) prints its version as "opencode v2.7.0", and has its own API (fake-chat-opencode2.mjs).
+const oc2 = Number(ocVersion.split(".")[0]) >= 2;
+const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: oc2 ? `opencode v${ocVersion}` : ocVersion };
 if (args[0] === "--version") { out(versions[name] + "\n"); process.exit(0); }
 if (name === "claude" && args[0] === "auth") { out(`{"loggedIn": ${process.env.FAKE_CLAUDE_LOGGED_OUT ? "false" : "true"}}\n`); process.exit(0); }
 if (name === "codex" && args[0] === "login" && args[1] === "status") {
@@ -13,6 +16,10 @@ if (name === "codex" && args[0] === "login" && args[1] === "status") {
   out("Logged in using ChatGPT\n"); process.exit(0);
 }
 if (name === "opencode" && args[0] === "providers") { out("└  1 credentials\n"); process.exit(0); }
+if (name === "opencode" && args[0] === "auth" && args[1] === "list") {
+  out(JSON.stringify([{ id: "zai", name: "Z.AI", connections: [{ type: "credential", id: "cred_1", label: "API key", method: "key" }] }]) + "\n");
+  process.exit(0);
+}
 if (log) {
   fs.appendFileSync(log, JSON.stringify({ name, args, cwd: process.cwd(), pid: process.pid,
     env: { AUDIAL_APP_SOCKET: process.env.AUDIAL_APP_SOCKET, AUDIAL_HOOK: process.env.AUDIAL_HOOK, TERM: process.env.TERM,
@@ -23,7 +30,7 @@ if (name === "codex" && args[0] === "login") { out("Successfully logged in\n"); 
 const structured = (name === "claude" && args.includes("--input-format")) || (name === "codex" && args[0] === "app-server")
   || (name === "opencode" && args[0] === "serve");
 if (structured) {
-  const { run } = await import(`./fake-chat-${name}.mjs`);
+  const { run } = await import(`./fake-chat-${name}${name === "opencode" && oc2 ? "2" : ""}.mjs`);
   await run(args);
 } else {
   out(`fake ${name} ready\r\n> `);

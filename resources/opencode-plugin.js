@@ -1,4 +1,6 @@
-// Audial Assist's plugin for OpenCode, loaded from the app's own config folder in both views.
+// Audial Assist's plugin for OpenCode, loaded from the app's own config folder in both views. One file for both
+// OpenCode 1.19 and 2.7: 1.19 calls the default export's server(), OpenCode 2 its setup(ctx) (OpenCode 2's half is at
+// the end; it does what this half does with OpenCode 2's hooks).
 // - The fence: OpenCode's shell commands run in macOS's sandbox (OpenCode's shell is the app's script that runs each
 //   one there), which lets them write only in the set's work folder and temp folders and reach no other program on
 //   this computer, and its file tools (edit, write, apply_patch) ask the app first, which refuses any change outside
@@ -181,7 +183,7 @@ async function isSubSession(client, id) {
   }
 }
 
-export const AudialAssist = async ({ client, directory }) => {
+const AudialAssist = async ({ client, directory }) => {
   const app = appConfig();
   const servers = app && isObject(app.mcp) ? Object.keys(app.mcp).map(toolPrefix) : [];
   let live = null; // OpenCode's config, as handed to the config hook
@@ -241,11 +243,176 @@ export const AudialAssist = async ({ client, directory }) => {
       if (!hook || !process.env.AUDIAL_APP_SOCKET) return;
       const id = (event.properties && event.properties.sessionID) || null;
       if (id && client && (await isSubSession(client, id))) return;
-      const body = JSON.stringify({ sessionID: id });
-      // AUDIAL_HOOK is the hook's path, or (Windows: uv and the Python hook) a JSON list to run.
-      let argv = [hook];
-      if (hook.startsWith("[")) { try { argv = JSON.parse(hook); } catch { return; } }
-      await new Promise((resolve) => execFile(argv[0], [...argv.slice(1), "opencode", "turn-end", body], { timeout: 5000, windowsHide: true }, () => resolve()));
+      await runHook(id);
     },
   };
 };
+
+// ---- OpenCode 2 ----
+// OpenCode 2 runs no config hook: Assist's config folder replaces its global one (OPENCODE_CONFIG_DIR), so the user's
+// own plugins, custom tools and tool servers don't load. What still could (OpenCode's system-wide config) is handled
+// here: only Assist's tool servers are kept, and a tool is refused unless it is one of OpenCode's own that Assist
+// allows, or one of Assist's servers' tools, each listed once in OpenCode's tool list. Its shell commands run in the
+// sandbox (OpenCode's shell is forced to the fence's script, once it is checked), and its file tools ask the app.
+
+/** OpenCode 2.7's own tools that Assist lets run (as its tool list names them). Left out: its tools that schedule
+ * prompts (automation_*), open or prompt sessions and worktrees in other folders (opencode_session_*,
+ * opencode_worktree_*), code mode's execute, and those it doesn't offer the model (classify, handoff). */
+const V2_TOOLS = new Set(["read", "glob", "grep", "edit", "write", "patch", "shell", "skill", "subagent", "websearch", "question",
+  "opencode_models", "opencode_list_mcp_events", "opencode_list_mcp_resources", "opencode_read_mcp_resource"]);
+
+const pathArg = (args) => (args && typeof args.path === "string" && args.path ? [args.path] : null);
+
+/** OpenCode 2's tools that write files, and the files each call would write (its input names a file `path`). */
+const V2_FILE_TOOLS = {
+  edit: pathArg,
+  write: pathArg,
+  patch: (args) => patchPaths(args && args.patchText),
+};
+
+/** The app's tool servers by name: OpenCode 2's form (mcp.servers), or 1.19's. */
+const appServers = (app) => {
+  const mcp = app && isObject(app.mcp) ? app.mcp : null;
+  if (!mcp) return {};
+  return isObject(mcp.servers) ? mcp.servers : mcp;
+};
+
+/** OpenCode 2's tool list (built-ins and its tool servers' tools, each with its server as `options.namespace`), counted
+ * by name, or null when it can't be had in 5 s. Read at each call: tool servers' tools arrive after it starts. */
+async function toolCounts(ctx) {
+  let timer;
+  try {
+    const list = await Promise.race([
+      Promise.resolve().then(() => ctx.tool.list()),
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), ASK_TIMEOUT_MS); }),
+    ]);
+    if (!Array.isArray(list)) return null;
+    const counts = new Map();
+    for (const t of list) {
+      if (!t || typeof t.id !== "string") return null;
+      counts.set(t.id, (counts.get(t.id) || 0) + 1);
+    }
+    return counts;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Is OpenCode 2's shell the fence's script, as the app wrote it? (The script itself, wherever OpenCode would take it
+ * from: the plugin then hands OpenCode that one.) */
+function fenceScriptOk(app) {
+  const shell = app && app.shell;
+  return typeof shell === "string" && fenceShellOk({ shell }, app);
+}
+
+/** Tells the app a turn ended. AUDIAL_HOOK is the hook's path, or (Windows: uv and the Python hook) a JSON list to run. */
+async function runHook(id) {
+  const hook = process.env.AUDIAL_HOOK;
+  const body = JSON.stringify({ sessionID: id });
+  let argv = [hook];
+  if (hook.startsWith("[")) { try { argv = JSON.parse(hook); } catch { return; } }
+  await new Promise((resolve) => execFile(argv[0], [...argv.slice(1), "opencode", "turn-end", body], { timeout: 5000, windowsHide: true }, () => resolve()));
+}
+
+/** The end of a turn in OpenCode 2: its session's execution ended (superseded: a new message took over, so the turn goes
+ * on). */
+const TURN_ENDS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
+
+async function setup(ctx) {
+  const app = appConfig();
+  const servers = Object.keys(appServers(app));
+  const directory = ctx && ctx.location && ctx.location.directory;
+
+  const refusal = async (e) => {
+    const tool = e && e.tool;
+    if (typeof tool !== "string") return TOOL_OFF_MESSAGE;
+    const ns = e.info && e.info.options ? e.info.options.namespace : undefined;
+    const server = servers.find((s) => tool.startsWith(toolPrefix(s)));
+    // A tool server's tool names its server; OpenCode's own have none, or one of OpenCode's.
+    if (server ? ns !== server : !V2_TOOLS.has(tool) || (ns !== undefined && !String(ns).startsWith("opencode"))) return TOOL_OFF_MESSAGE;
+    const counts = await toolCounts(ctx);
+    if (!counts) return TOOL_OFF_MESSAGE;
+    if (counts.get(tool) === 1) return null;
+    return server ? TOOL_OFF_MESSAGE : SHADOWED_MESSAGE;
+  };
+
+  await ctx.tool.hook("execute.before", async (e) => {
+    const no = await refusal(e);
+    if (no) throw new Error(no);
+    const tool = e.tool;
+    const args = e.input;
+    if (tool === "shell") {
+      // The shell is checked again (and forced) as the command starts (create.before).
+      if (!fenceScriptOk(app) || !args || typeof args.command !== "string") throw new Error(COMMAND_FENCE_MESSAGE);
+      return;
+    }
+    const read = Object.prototype.hasOwnProperty.call(V2_FILE_TOOLS, tool) ? V2_FILE_TOOLS[tool] : null;
+    if (!read) return;
+    const paths = read(args);
+    if (!paths) throw new Error(FENCE_MESSAGE);
+    const body = JSON.stringify({ tool, cwd: typeof directory === "string" ? directory : null, paths });
+    if (!(await appAllows(body))) throw new Error(FENCE_MESSAGE);
+  });
+
+  // Every command OpenCode 2 starts: the fence's script runs it, and it doesn't get the server's password (the chat
+  // view's server runs outside the sandbox, and its environment is each command's).
+  await ctx.shell.hook("create.before", (e) => {
+    if (!e) return;
+    if (!fenceScriptOk(app)) throw new Error(COMMAND_FENCE_MESSAGE);
+    e.shell = app.shell;
+    if (isObject(e.env)) {
+      e.env.OPENCODE_SERVER_PASSWORD = "";
+      e.env.OPENCODE_PASSWORD = "";
+    }
+  });
+
+  // Only Assist's tool servers, as the app wrote them (none without the app's config).
+  await ctx.mcp.transform((ed) => {
+    const mine = appServers(app);
+    for (const entry of ed.list()) {
+      const name = Array.isArray(entry) ? entry[0] : entry;
+      if (!Object.prototype.hasOwnProperty.call(mine, name)) ed.remove(name);
+    }
+    for (const [name, spec] of Object.entries(mine)) ed.set(name, structuredClone(spec));
+  });
+
+  // The model is offered only the tools that would run (the app's rules hide most of the others; a worktree tool's
+  // permission is "edit", which they don't).
+  await ctx.tool.transform((ed) => {
+    for (const t of ed.list()) {
+      const id = t && t.id;
+      if (typeof id === "string" && !V2_TOOLS.has(id) && !servers.some((s) => id.startsWith(toolPrefix(s)))) ed.remove(id);
+    }
+  });
+
+  // The terminal view: the end of each turn of the user's own session (not a sub-agent's) goes to the app.
+  if (!process.env.AUDIAL_HOOK || !process.env.AUDIAL_APP_SOCKET || !ctx.event) return undefined;
+  const ac = new AbortController();
+  const children = new Set();
+  const isChild = async (id) => {
+    if (children.has(id)) return true;
+    try {
+      const s = await ctx.session.get({ sessionID: id });
+      return Boolean(s && s.parentID);
+    } catch {
+      return false; // can't tell: report it
+    }
+  };
+  void (async () => {
+    try {
+      for await (const ev of ctx.event.subscribe({ signal: ac.signal })) {
+        const data = ev && ev.data;
+        if (!data || typeof data.sessionID !== "string") continue;
+        if (ev.type === "session.created" && data.parentID) { children.add(data.sessionID); continue; }
+        if (!TURN_ENDS.has(ev.type) || data.reason === "superseded") continue;
+        if (await isChild(data.sessionID)) continue;
+        await runHook(data.sessionID);
+      }
+    } catch { /* the stream ended: OpenCode is closing */ }
+  })();
+  return () => ac.abort();
+}
+
+export default { id: "audial.assist", setup, server: AudialAssist };

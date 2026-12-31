@@ -12,24 +12,24 @@ import { ResumeFailedError, type ChatAdapter, type ToolServer } from "./adapter"
 import { readSse } from "./sse";
 import { clip, imageMime, killTree, onLines, spawnAgent, stopChild } from "./util";
 
-const START_TIMEOUT_MS = 30_000;
-const RECONNECT_MS = 1000;
-const LISTENING = /listening on http:\/\/127\.0\.0\.1:(\d+)/;
-const CANT_ASK = "The assistant asked for input this app can't show yet.";
+export const START_TIMEOUT_MS = 30_000;
+export const RECONNECT_MS = 1000;
+export const LISTENING = /listening on http:\/\/127\.0\.0\.1:(\d+)/;
+export const CANT_ASK = "The assistant asked for input this app can't show yet.";
 /** OpenCode's reasoning variant names, lightest first ("none" turns reasoning off, so Fast never picks it). */
-const VARIANT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
+export const VARIANT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max"];
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-const PID_FILE = "opencode-serve.pid";
+export const PID_FILE = "opencode-serve.pid";
 const STALE_GRACE_MS = 2000;
 
 /** Removes a pid file, but only while it still holds that pid (a newer server may have written its own). */
-function removePidFile(pidFile: string, pid: number): void {
+export function removePidFile(pidFile: string, pid: number): void {
   try {
     if (Number(fs.readFileSync(pidFile, "utf8").trim()) === pid) fs.rmSync(pidFile, { force: true });
   } catch { /* nothing to remove */ }
@@ -51,7 +51,7 @@ function commandOf(pid: number): string {
  * Stops a server left over from an earlier run (the app quit without stopping it, or crashed), but only when the
  * pid still names an `opencode serve`: SIGTERM, then SIGKILL after 2 s.
  */
-async function stopStale(pidFile: string): Promise<void> {
+export async function stopStale(pidFile: string): Promise<void> {
   let pid: number;
   try { pid = Number(fs.readFileSync(pidFile, "utf8").trim()); } catch { return; }
   if (!Number.isInteger(pid) || pid <= 1 || !alive(pid)) { removePidFile(pidFile, pid); return; }
@@ -499,7 +499,7 @@ function toolDetail(st: any): string {
   return Object.keys(input).length ? clip(JSON.stringify(input), 200) : "";
 }
 
-function splitModel(id: string): { providerID: string; modelID: string } {
+export function splitModel(id: string): { providerID: string; modelID: string } {
   const i = id.indexOf("/");
   return { providerID: id.slice(0, i), modelID: id.slice(i + 1) };
 }

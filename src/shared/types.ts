@@ -6,7 +6,7 @@ export type ToolKind = "read" | "write" | "destructive";
 
 export const AGENT_NAMES: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 
-/** unsupported: installed, but a version Assist can't run yet (OpenCode 2): the window offers the one it can. */
+/** unsupported: installed, but a version Assist can't run (an OpenCode 2 before 2.7, or a later major): the window offers the one it can. */
 export interface AgentInfo { id: AgentId; path: string | null; version: string | null; signedIn: boolean | null; unsupported?: boolean }
 
 export interface LaunchSpec {

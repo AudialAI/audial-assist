@@ -2,8 +2,8 @@ import path from "node:path";
 import fs from "node:fs";
 import { beforeEach, expect, test } from "vitest";
 import { detectAgents, signInArgs } from "../../src/main/agents/detect";
-import { installCommand, moveOpenCodeDataAside, opencodeDataDir } from "../../src/main/agents/install";
-import { isOpenCode2 } from "../../src/shared/opencode";
+import { installCommand } from "../../src/main/agents/install";
+import { opencodeSupport } from "../../src/shared/opencode";
 import { loginShellEnv, resetShellEnvCache } from "../../src/main/shellenv";
 import { cmdPath, fakeAgents, pathOf, script, SYS_PATH, tmpdir, WIN } from "./helpers";
 
@@ -63,8 +63,8 @@ test.skipIf(WIN)("installCommand picks brew, then npm, for codex", () => {
   expect(installCommand("codex", { PATH: npmOnly })).toBe("npm install -g @openai/codex");
   expect(installCommand("codex", { PATH: tmpdir() })).toBeNull();
   expect(installCommand("claude", { PATH: "" })).toBe("curl -fsSL https://claude.ai/install.sh | bash");
-  // OpenCode's installer gives OpenCode 2 unless told the version.
-  expect(installCommand("opencode", { PATH: "" })).toBe("curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6");
+  // OpenCode's installer gives its latest unless told the version: the one Assist was tested with.
+  expect(installCommand("opencode", { PATH: "" })).toBe("curl -fsSL https://opencode.ai/install | bash -s -- --version 2.7.0");
 });
 
 test("agentEnv drops a parent agent session's markers but keeps the user's own settings", async () => {
@@ -98,42 +98,48 @@ test("each agent signs in with its own sign-in command; Codex's opens no session
   // A Codex session could save a "don't ask again" rule, or trust a folder, in the app's Codex home (agents/codex.ts).
   expect(signInArgs("codex")).toEqual(["login"]);
   expect(signInArgs("opencode")).toEqual(["auth", "login"]);
+  expect(signInArgs("opencode", "1.19.6")).toEqual(["auth", "login"]);
+  // OpenCode 2's own, not in its shared background service (which `auth` would start, and leave running).
+  expect(signInArgs("opencode", "2.7.0")).toEqual(["auth", "login", "--standalone"]);
   expect(signInArgs("claude")).toEqual([]); // Claude Code signs in at the start of its own session
 });
 
-test("OpenCode 2 is found but marked unsupported; 1.19 is not", async () => {
+test("OpenCode 2.7 is supported; other OpenCode 2 versions (and later majors) are marked unsupported; 1.19 is not", async () => {
   const bin = tmpdir();
-  script(bin, "opencode", `case "$1" in --version) echo "2.6.7";; providers) echo "1 credentials";; esac`);
-  const agents = await detectAgents({ PATH: pathOf(bin), HOME: tmpdir() });
-  expect(agents.find((a) => a.id === "opencode")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.6.7", signedIn: true, unsupported: true });
-  expect(isOpenCode2("2.0.0")).toBe(true);
-  expect(isOpenCode2("10.1.0")).toBe(true);
-  expect(isOpenCode2("1.19.6")).toBe(false);
-  expect(isOpenCode2(null)).toBe(false);
+  const log = path.join(tmpdir(), "args");
+  script(bin, "opencode", `echo "$@" >> "${log}"; case "$1" in --version) echo "opencode v$FAKE_V";; auth) echo '[{"id":"anthropic","name":"Anthropic","connections":[{"type":"credential","id":"cred_1","label":"API key","method":"key"}]}]';; providers) echo "1 credentials";; esac`);
+  const find = async (v: string) => (await detectAgents({ PATH: pathOf(bin), HOME: tmpdir(), FAKE_V: v })).find((a) => a.id === "opencode");
+  expect(await find("2.6.7")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.6.7", signedIn: true, unsupported: true });
+  expect(await find("2.7.0")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.7.0", signedIn: true });
+  expect(await find("3.0.1")).toMatchObject({ version: "3.0.1", unsupported: true });
+  // OpenCode 2 is asked with its own command, on its own (never its shared background service).
+  expect(fs.readFileSync(log, "utf8")).toContain("auth list --standalone --format json");
+  expect(opencodeSupport("1.19.6")).toBe("v1");
+  expect(opencodeSupport("1.2.0")).toBe("v1");
+  expect(opencodeSupport(null)).toBe("v1");
+  expect(opencodeSupport("2.7.0")).toBe("v2");
+  expect(opencodeSupport("2.7.12")).toBe("v2");
+  expect(opencodeSupport("2.10.0")).toBe("v2");
+  expect(opencodeSupport("2.6.7")).toBe("update");
+  expect(opencodeSupport("2.0.0")).toBe("update");
+  expect(opencodeSupport("3.0.0")).toBe("update");
+  expect(opencodeSupport("10.1.0")).toBe("update");
 });
 
-test("Windows installs OpenCode 1.19.6 through npm, removing OpenCode 2's package first when it replaces one", () => {
+test("OpenCode 2 with no sign-ins isn't 'signed out': its free models need none", async () => {
+  const bin = tmpdir();
+  script(bin, "opencode", `case "$1" in --version) echo "opencode v2.7.0";; auth) echo "[]";; esac`);
+  expect((await detectAgents({ PATH: pathOf(bin), HOME: tmpdir() })).find((a) => a.id === "opencode")?.signedIn).toBeNull();
+  script(bin, "opencode", `case "$1" in --version) echo "opencode v2.7.0";; auth) echo '[{"id":"x","connections":[]}]';; esac`);
+  expect((await detectAgents({ PATH: pathOf(bin), HOME: tmpdir() })).find((a) => a.id === "opencode")?.signedIn).toBeNull();
+  script(bin, "opencode", `case "$1" in --version) echo "opencode v2.7.0";; *) echo "not json";; esac`);
+  expect((await detectAgents({ PATH: pathOf(bin), HOME: tmpdir() })).find((a) => a.id === "opencode")?.signedIn).toBeNull();
+});
+
+test("Windows installs OpenCode 2.7.0 through npm (also in place of another OpenCode 2: the same package)", () => {
   const npm = tmpdir();
   fs.writeFileSync(path.join(npm, "npm.cmd"), "");
   const env = { Path: npm, PATHEXT: ".CMD" };
-  expect(installCommand("opencode", env, "win32")).toBe("npm install -g opencode-ai@1.19.6");
-  expect(installCommand("opencode", env, "win32", true)).toBe("npm uninstall -g @opencode/cli; npm install -g opencode-ai@1.19.6");
-  expect(installCommand("opencode", { Path: tmpdir() }, "win32", true)).toBeNull();
-});
-
-test("OpenCode 2's data folder is moved aside, never deleted, before 1.19 replaces it", () => {
-  const home = tmpdir();
-  expect(opencodeDataDir({}, home)).toBe(path.join(home, ".local", "share", "opencode"));
-  expect(opencodeDataDir({ XDG_DATA_HOME: path.join(home, "xdg") }, home)).toBe(path.join(home, "xdg", "opencode"));
-  expect(moveOpenCodeDataAside({}, new Date("2026-12-31T10:20:30Z"), home)).toBeNull(); // none there
-  const dir = opencodeDataDir({}, home);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "opencode.db"), "v2");
-  const at = new Date("2026-12-31T10:20:30Z");
-  const to = moveOpenCodeDataAside({}, at, home);
-  expect(to).toBe(`${dir}-v2-2026-12-31-10-20-30`);
-  expect(fs.existsSync(dir)).toBe(false);
-  expect(fs.readFileSync(path.join(to!, "opencode.db"), "utf8")).toBe("v2");
-  fs.mkdirSync(dir); // a second move the same second doesn't overwrite the first
-  expect(moveOpenCodeDataAside({}, at, home)).toBe(`${dir}-v2-2026-12-31-10-20-30-2`);
+  expect(installCommand("opencode", env, "win32")).toBe("npm install -g @opencode/cli@2.7.0");
+  expect(installCommand("opencode", { Path: tmpdir() }, "win32")).toBeNull();
 });

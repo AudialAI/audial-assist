@@ -8,8 +8,8 @@ import { AddFiles, QuickActions } from "./Actions";
 import { Attachments, DropOverlay, useFileDrop } from "./Attachments";
 import { audialLine } from "./audial";
 import { AudialCode } from "./AudialCode";
-import { OPENCODE_V1 } from "../../shared/opencode";
-import { Help, NewChat, ReplaceOpenCode, SettingsDialog, SwitchAgent } from "./Dialogs";
+import { OPENCODE_V2 } from "../../shared/opencode";
+import { Help, NewChat, UpdateOpenCode, SettingsDialog, SwitchAgent } from "./Dialogs";
 import { ExportPanel } from "./Exports";
 import { History } from "./History";
 import { LiveStrip } from "./LiveStrip";
@@ -145,7 +145,7 @@ export function SessionView({ settings }: { settings: Settings }) {
       {dialog === "switch" && <SwitchAgent current={agent} onClose={() => { setDialog(null); void window.audial.getSettings().then((s) => setAgent(s.agent)); }} />}
       {dialog === "help" && <Help agent={agent} onClose={() => setDialog(null)} />}
       {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
-      {dialog === "opencode" && <ReplaceOpenCode onClose={() => setDialog(null)} />}
+      {dialog === "opencode" && <UpdateOpenCode onClose={() => setDialog(null)} />}
     </div>
   );
 }
@@ -170,7 +170,7 @@ function NoticeCard({ n, signIn, signedIn, onOpenCode }: { n: Notice; signIn: ()
         <button className="link" onClick={() => { void window.audial.saveSettings({ audialTips: false }); void window.audial.dismissNotice(n.id); }}>
           Don't show these</button>
       </>}
-      {n.kind === "opencode-v2" && <button className="btn-quiet" onClick={onOpenCode}>Install OpenCode {OPENCODE_V1}</button>}
+      {n.kind === "opencode-v2" && <button className="btn-quiet" onClick={onOpenCode}>Install OpenCode {OPENCODE_V2}</button>}
       {n.kind === "agent-exited" && <button className="btn-quiet" onClick={() => void window.audial.restartAgent()}>Restart</button>}
       <button className="link" onClick={() => void window.audial.dismissNotice(n.id)}>Dismiss</button>
     </div>

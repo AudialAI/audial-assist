@@ -90,7 +90,7 @@ test("install commands on Windows: the vendors' PowerShell installer, or npm", (
   const withNpm = { PATH: dir, PATHEXT: ".CMD" };
   expect(installCommand("claude", {}, "win32")).toBe("irm https://claude.ai/install.ps1 | iex");
   expect(installCommand("codex", withNpm, "win32")).toBe("npm install -g @openai/codex");
-  expect(installCommand("opencode", withNpm, "win32")).toBe("npm install -g opencode-ai@1.19.6");
+  expect(installCommand("opencode", withNpm, "win32")).toBe("npm install -g @opencode/cli@2.7.0");
   expect(installCommand("codex", {}, "win32")).toBeNull();
   expect(installCommand("opencode", {}, "win32")).toBeNull();
   // macOS is unchanged.
