@@ -224,4 +224,4 @@ export interface ExportFile { name: string; path: string; kind: "audio" | "midi"
 export type ProblemReport = { name: string; where: "downloads" | "desktop" | "temp" } | null;
 
 /** Notices shown as cards outside any turn (Audial plan, sign-in, the assistant stopping). */
-export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "opencode-v2" | "info"; text: string }
+export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "opencode-v2" | "starting" | "info"; text: string }

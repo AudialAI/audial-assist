@@ -44,7 +44,7 @@ export function opencodeToolName(server: string, tool: string): string {
 }
 
 /** How long OpenCode 2's terminal app has to load Assist's plugin. */
-const OPENCODE_READY_MS = 15_000; // it takes well under a second
+const OPENCODE_READY_MS = 5_000; // it takes well under a second
 
 /** OpenCode 2's own rules, after the ones converted from `permission` (the last rule that matches wins). */
 const V2_RULES = [
@@ -135,7 +135,8 @@ export function opencodeLaunch(c: LaunchContext): LaunchSpec {
   }
   // OpenCode 2's terminal app joins the user's shared background service unless --standalone: there, Assist's tool
   // servers and plugin would never load. A plugin that fails to start in OpenCode 2 is left out while OpenCode runs on,
-  // fence and all: unless the plugin tells the app it started, the app stops it (the chat view checks it itself).
+  // fence and all: the app holds what the user types until the plugin says it started, and stops OpenCode if it doesn't
+  // (the chat view checks OpenCode's plugin list itself).
   return {
     file: c.agentPath,
     args: [...(v2 ? ["--standalone"] : []), ...(c.resumeId ? ["--session", c.resumeId] : []), c.workspace.dir],

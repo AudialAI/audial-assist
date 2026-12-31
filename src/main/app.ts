@@ -397,6 +397,8 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   const scrollback = new Scrollback();
   runner.on("data", (d: string) => send(CH.terminalData, d, scrollback.push(d)));
   runner.on("paste", (t: string) => send(CH.terminalPaste, t));
+  // The terminal view holds the user's input until OpenCode 2's plugin (the fence) has started: a line says so.
+  runner.on("holding", (t: string | null) => (t ? notices.add("starting", t) : notices.dismiss("starting")));
   let shownSet: string | null = null;
   runner.on("started", ({ workspace, resumed }: { workspace: { id: string }; resumed?: boolean }) => {
     log.step("assistant ready", `${((Date.now() - launchedAt) / 1000).toFixed(1)}s after launch`);

@@ -913,3 +913,46 @@ test("a terminal launch that must report it started (OpenCode 2's plugin, the fe
   await new Promise((r) => setTimeout(r, 200));
   expect(ptys[2].killed).toBe(false);
 });
+
+test("until such a launch's plugin reports it started, nothing typed or pasted reaches it; then it all goes", async () => {
+  const ws = openWorkspace("abc", "S");
+  const holding: (string | null)[] = [];
+  const pasted: string[] = [];
+  runner.on("holding", (t: string | null) => holding.push(t));
+  runner.on("paste", (t: string) => pasted.push(t));
+  const make = deps.makeLaunch;
+  deps.makeLaunch = async (...a) => ({ ...(await make(...a)), readyWithinMs: 5000 });
+  await runner.startFor(ws, "opencode");
+  expect(holding).toEqual([expect.stringContaining("Starting OpenCode's undo protection")]);
+  runner.write("rm -rf");
+  runner.paste("Make the drums louder\n"); // a quick action
+  runner.write("\r");
+  expect(ptys[0].written).toEqual([]);
+  expect(pasted).toEqual([]);
+  runner.resize(120, 40); // the window still sizes it
+  runner.pluginReady(runner.launchId);
+  expect(ptys[0].written).toEqual(["rm -rf", "\r"]);
+  expect(pasted).toEqual(["Make the drums louder"]);
+  expect(holding.at(-1)).toBeNull();
+  runner.write("x");
+  expect(ptys[0].written.at(-1)).toBe("x");
+});
+
+test("input held for a launch that never reports is dropped when it is stopped; the next launch starts clean", async () => {
+  const ws = openWorkspace("abc", "S");
+  const holding: (string | null)[] = [];
+  const exited: unknown[] = [];
+  runner.on("holding", (t: string | null) => holding.push(t));
+  runner.on("exited", (e: unknown) => exited.push(e));
+  const make = deps.makeLaunch;
+  deps.makeLaunch = async (...a) => ({ ...(await make(...a)), readyWithinMs: 60 });
+  await runner.startFor(ws, "opencode");
+  runner.write("hello\r");
+  await until(() => exited.length === 1, 2000);
+  expect(ptys[0].written).toEqual([]);
+  expect(holding.at(-1)).toBeNull();
+  deps.makeLaunch = make;
+  await runner.startFor(ws, "opencode");
+  runner.write("hi");
+  expect(ptys[1].written).toEqual(["hi"]);
+});

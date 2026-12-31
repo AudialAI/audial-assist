@@ -34,14 +34,15 @@ if (structured) {
   const { run } = await import(`./fake-chat-${name}${name === "opencode" && oc2 ? "2" : ""}.mjs`);
   await run(args);
 } else {
-  // OpenCode 2's terminal app: Assist's plugin tells the app it started (FAKE_NO_PLUGIN: it didn't).
-  if (name === "opencode" && oc2 && !process.env.FAKE_NO_PLUGIN && process.env.AUDIAL_APP_SOCKET) {
+  // OpenCode 2's terminal app: Assist's plugin tells the app it started (FAKE_NO_PLUGIN: it didn't), after
+  // FAKE_PLUGIN_DELAY_MS.
+  if (name === "opencode" && oc2 && !process.env.FAKE_NO_PLUGIN && process.env.AUDIAL_APP_SOCKET) setTimeout(() => {
     const req = http.request({ socketPath: process.env.AUDIAL_APP_SOCKET, method: "POST",
       path: `/hook/opencode/plugin-ready?launch=${encodeURIComponent(process.env.AUDIAL_LAUNCH_ID || "")}`,
       headers: { "content-type": "application/json", "content-length": 2 } }, (res) => res.resume());
     req.on("error", () => {});
     req.end("{}");
-  }
+  }, Number(process.env.FAKE_PLUGIN_DELAY_MS || 0));
   out(`fake ${name} ready\r\n> `);
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.on("data", (d) => {

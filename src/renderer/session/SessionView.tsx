@@ -172,7 +172,7 @@ function NoticeCard({ n, signIn, signedIn, onOpenCode }: { n: Notice; signIn: ()
       </>}
       {n.kind === "opencode-v2" && <button className="btn-quiet" onClick={onOpenCode}>Install OpenCode {OPENCODE_V2}</button>}
       {n.kind === "agent-exited" && <button className="btn-quiet" onClick={() => void window.audial.restartAgent()}>Restart</button>}
-      <button className="link" onClick={() => void window.audial.dismissNotice(n.id)}>Dismiss</button>
+      {n.kind !== "starting" && <button className="link" onClick={() => void window.audial.dismissNotice(n.id)}>Dismiss</button>}
     </div>
   );
 }

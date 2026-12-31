@@ -34,8 +34,6 @@ const SHADOWED_MESSAGE = "That tool is off in Assist: a tool in your own OpenCod
 const BACKGROUND_MESSAGE = "Assist runs commands only in the foreground, so every change can be undone and Stop can end it. Run it again without background or persistent.";
 /** ...when a read would reach Live's session folder, or leave the work folder through a link in it. */
 const READ_OFF_MESSAGE = "Assist can't read that: it is in Live's own folder, or a link in the work folder leads out of it.";
-/** ...for every tool, when the plugin couldn't put the fence in place. */
-const NOT_LOADED_MESSAGE = "Assist's OpenCode plugin didn't start, so Assist can't make sure every change can be undone, and no tool runs. Install OpenCode 2.7.0, then restart the assistant.";
 const SANDBOX = "/usr/bin/sandbox-exec";
 /** The longest OpenCode 2 waits for a command before it moves it to the background (its shell tool's cap). */
 const SHELL_WAIT_MS = 600_000;
@@ -499,22 +497,11 @@ function reportReady() {
   req.end("{}");
 }
 
-/** OpenCode 2 runs this as it loads the plugin. If any part of the fence can't be put in place (a newer OpenCode that
- * changed what plugins get, say), every tool is refused where that still can be, and the error goes back to OpenCode,
- * which then lists the plugin as failed (the chat view checks it before the first message; the terminal view's app
- * waits for reportReady). */
+/** OpenCode 2 runs this as it loads the plugin. If any of it fails, OpenCode 2.7 drops every hook the plugin had put
+ * in place and lists it as failed, while it runs on without a fence. So the app doesn't rely on the plugin there: the
+ * chat view sends nothing until OpenCode lists it as started, and the terminal view holds what the user types until
+ * the plugin says it started (reportReady, last), and stops OpenCode if it doesn't. */
 async function setup(ctx) {
-  try {
-    return await fence(ctx);
-  } catch (e) {
-    try {
-      await ctx.tool.hook("execute.before", async () => { throw new Error(NOT_LOADED_MESSAGE); });
-    } catch { /* not even that: OpenCode lists the plugin as failed */ }
-    throw e;
-  }
-}
-
-async function fence(ctx) {
   const app = appConfig();
   const servers = Object.keys(appServers(app));
   const directory = ctx && ctx.location && ctx.location.directory;

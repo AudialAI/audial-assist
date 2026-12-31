@@ -16,7 +16,6 @@ afterEach(clearEnv);
 const TOOL_OFF = "That tool is off in Assist";
 const SHADOWED = "a tool in your own OpenCode setup has the same name";
 const BACKGROUND = "Assist runs commands only in the foreground";
-const NOT_LOADED = "Assist's OpenCode plugin didn't start";
 const READ_OFF = "Assist can't read that";
 
 /** OpenCode 2.7's tool list as a plugin sees it (built-ins, then Assist's servers' tools with their server). */
@@ -387,18 +386,18 @@ test("Allow always lasts only this run: a rule OpenCode saved earlier can't skip
   expect(await ev("shell", "ask")).toBe("ask");
 });
 
-test("if the plugin can't put its fence in place (a newer OpenCode, say), it says so, refuses every tool it still can, and doesn't report it started", async () => {
+test("if the plugin can't put its fence in place (a newer OpenCode, say), it fails, and doesn't report it started", async () => {
+  // OpenCode 2.7 then drops every hook it had put in place: the app holds the terminal's input and stops OpenCode.
   const base = tmpdir("afl oc2 broken ");
   const sock = hubTestAddress(base);
   const heard: string[] = [];
   const hub = await startHub(sock, { onLog: () => {}, onHook: (_a, event) => { heard.push(event); return ""; } });
   try {
-    for (const broken of ["shell", "mcp", "permission", "tool"]) {
+    for (const broken of ["shell", "mcp", "permission", "tool", "event"]) {
       const dir = tmpdir();
       const p = await setup({ OPENCODE_CONFIG: appConfig(tmpdir()), AUDIAL_HOOK: logHook(dir, path.join(dir, "calls")), AUDIAL_APP_SOCKET: sock,
         AUDIAL_LAUNCH_ID: "L1" }, tmpdir(), { broken });
       expect(p.failed, broken).toBeInstanceOf(Error); // OpenCode lists the plugin as failed
-      if (broken !== "tool") await expect(p.hooks["tool.execute.before"](call("read")), broken).rejects.toThrow(NOT_LOADED);
     }
     await new Promise((r) => setTimeout(r, 300));
     expect(heard).toEqual([]);

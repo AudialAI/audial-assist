@@ -102,26 +102,42 @@ test("in a set: OpenCode 2.7's terminal view runs its own server (--standalone),
   } finally { await app.close(); await live.stop(); }
 });
 
-test("in a set: an OpenCode 2.7 terminal whose Assist plugin never says it started is stopped, and the card says why", async () => {
+const typedIn = (log: string) => (fs.existsSync(log + ".input") ? fs.readFileSync(log + ".input", "utf8") : "");
+
+test("in a set: an OpenCode 2.7 terminal gets nothing typed until its Assist plugin has started; one whose plugin never does is stopped, and the card says why", async () => {
   const { home, f, live } = setUp("terminal");
   await live.start();
   const app = await launch(home, appEnv(home, f, { FAKE_OPENCODE_VERSION: "2.7.0", FAKE_NO_PLUGIN: "1" }));
   try {
     const w = await app.firstWindow();
     await expect(w.getByTestId("terminal")).toContainText("fake opencode ready");
-    await expect(w.locator(".notice", { hasText: "Assist's OpenCode plugin" })).toBeVisible({ timeout: 25_000 });
+    await expect(w.locator(".notice.starting")).toContainText("Starting OpenCode's undo protection…");
+    await w.getByTestId("terminal").click();
+    await w.keyboard.type("hello");
+    await w.keyboard.press("Enter");
+    await expect(w.locator(".notice", { hasText: "Assist's OpenCode plugin" })).toBeVisible({ timeout: 10_000 });
     await expect(w.locator(".notice", { hasText: "The assistant stopped." })).toBeVisible();
+    await expect(w.locator(".notice.starting")).toHaveCount(0);
+    expect(typedIn(f.agentLog)).toBe(""); // none of it reached OpenCode
   } finally { await app.close(); await live.stop(); }
 });
 
-test("in a set: an OpenCode 2.7 terminal whose plugin says it started runs on", async () => {
+test("in a set: what is typed while an OpenCode 2.7 terminal's plugin starts goes through once it has; it runs on", async () => {
   const { home, f, live } = setUp("terminal");
   await live.start();
-  const app = await launch(home, appEnv(home, f, { FAKE_OPENCODE_VERSION: "2.7.0" }));
+  const app = await launch(home, appEnv(home, f, { FAKE_OPENCODE_VERSION: "2.7.0", FAKE_PLUGIN_DELAY_MS: "2500" }));
   try {
     const w = await app.firstWindow();
     await expect(w.getByTestId("terminal")).toContainText("fake opencode ready");
-    await w.waitForTimeout(17_000);
+    await expect(w.locator(".notice.starting")).toBeVisible();
+    await w.getByTestId("terminal").click();
+    await w.keyboard.type("hello");
+    expect(typedIn(f.agentLog)).toBe("");
+    await expect(w.locator(".notice.starting")).toHaveCount(0, { timeout: 8000 });
+    await expect.poll(() => typedIn(f.agentLog)).toBe("hello");
+    await w.keyboard.type("!");
+    await expect.poll(() => typedIn(f.agentLog)).toBe("hello!");
+    await w.waitForTimeout(6000); // past the 5 s it has to report
     await expect(w.locator(".notice", { hasText: "Assist's OpenCode plugin" })).toHaveCount(0);
     await expect(w.locator(".notice", { hasText: "The assistant stopped." })).toHaveCount(0);
   } finally { await app.close(); await live.stop(); }

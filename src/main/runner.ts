@@ -40,6 +40,9 @@ const STOP_WAIT_MS = 3000;
 export const NOT_READY_NOTICE = "Assist stopped the assistant: Assist's OpenCode plugin, which makes sure every change can be undone, "
   + "didn't start. Install OpenCode 2.7.0, then restart the assistant.";
 
+/** What the window shows while a terminal launch's input is held (LaunchSpec.readyWithinMs). */
+export const HOLDING_TEXT = "Starting OpenCode's undo protection…";
+
 export class AgentRunner extends EventEmitter {
   workspace: Workspace | null = null;
   agent: AgentId | null = null;
@@ -65,6 +68,9 @@ export class AgentRunner extends EventEmitter {
   /** Launches whose plugin said it started (pluginReady), and the timer that stops the one that hasn't. */
   private readied = new Set<string>();
   private readyTimer: NodeJS.Timeout | null = null;
+  /** What was typed and pasted for a launch whose plugin hasn't said it started yet: none of it reaches the agent
+   * until then (then it all does), and it is dropped if the launch is stopped. */
+  private held: { launchId: string; keys: string[]; pastes: string[] } | null = null;
 
   constructor(private deps: RunnerDeps) { super(); }
 
@@ -73,6 +79,18 @@ export class AgentRunner extends EventEmitter {
     if (!launch) return;
     this.readied.add(launch);
     if (launch === this.launchId && this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null; }
+    const h = this.held;
+    if (h?.launchId !== launch) return;
+    this.held = null;
+    this.emit("holding", null);
+    for (const k of h.keys) this.session?.write(k);
+    for (const t of h.pastes) this.emit("paste", t);
+  }
+
+  private release(): void {
+    if (!this.held) return;
+    this.held = null;
+    this.emit("holding", null);
   }
 
   /** The terminal view: stops this launch unless its plugin says it started within `ms`. */
@@ -221,6 +239,7 @@ export class AgentRunner extends EventEmitter {
   /** Stops whatever runs or is starting, before the next start (or for stop()). */
   private async halt(): Promise<void> {
     if (this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null; }
+    this.release(); // what was held for it is dropped
     const s = this.session;
     const c = this.chat;
     const st = this.starting;
@@ -285,6 +304,12 @@ export class AgentRunner extends EventEmitter {
     });
     const env = await this.deps.env();
     if (this.closing) return;
+    // OpenCode 2: its fence is its plugin, so nothing the user types or pastes reaches it until the plugin says it
+    // started (requireReady stops it if it doesn't).
+    if (spec.readyWithinMs && !this.readied.has(launchId)) {
+      this.held = { launchId, keys: [], pastes: [] };
+      this.emit("holding", HOLDING_TEXT);
+    }
     session.start(spec, env, this.size.cols, this.size.rows);
     this.session = session;
     this.workspace = ws;
@@ -419,7 +444,10 @@ export class AgentRunner extends EventEmitter {
     this.emit("notice", NOT_RECORDED);
   }
 
-  write(data: string): void { this.session?.write(data); }
+  write(data: string): void {
+    if (this.held) { this.held.keys.push(data); return; }
+    this.session?.write(data);
+  }
 
   resize(cols: number, rows: number): void {
     this.size = { cols, rows };
@@ -428,6 +456,7 @@ export class AgentRunner extends EventEmitter {
 
   /** Put text in the agent's prompt (the renderer pastes it); the user presses Enter themselves. */
   paste(text: string): void {
+    if (this.held) { this.held.pastes.push(text.replace(/[\r\n]+$/, "")); return; }
     this.emit("paste", text.replace(/[\r\n]+$/, ""));
   }
 }
