@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { APP_NAME, CONTACT } from "../../shared/brand";
 import type { AgentId, AgentInfo, AudialStatus, Appearance, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
 import { AGENT_NAMES, hasTerminalView } from "../../shared/types";
-import { OPENCODE_V1, OPENCODE_V2_TEXT } from "../../shared/opencode";
+import { OPENCODE_V2, OPENCODE_UPDATE_TEXT } from "../../shared/opencode";
 import { Icon } from "../icons/Icon";
 import { TerminalPane } from "./TerminalPane";
 import { YouBringTheAi } from "../onboarding/byoAi";
@@ -174,13 +174,11 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
 }
 
 /**
- * OpenCode 2 is installed, which Assist can't run yet: install OPENCODE_V1 in its place, in a terminal here, then start
- * it in this set. OpenCode 2's data folder is moved aside first (main/agents/install.ts), and OpenCode asks for a
- * sign-in again.
+ * An OpenCode 2 Assist can't run is installed: install OPENCODE_V2 in its place, in a terminal here, then start it in
+ * this set. OpenCode keeps its chats and sign-ins.
  */
-export function ReplaceOpenCode({ onClose }: { onClose: () => void }) {
+export function UpdateOpenCode({ onClose }: { onClose: () => void }) {
   const [state, setState] = useState<"idle" | "running" | "done" | "failed" | "still-v2">("idle");
-  const [movedTo, setMovedTo] = useState<string | null>(null);
   const [link, setLink] = useState<string | null>(null);
   const [found, setFound] = useState<AgentInfo | null>(null);
   useEffect(() => window.audial.onTerminalExit(async () => {
@@ -190,7 +188,6 @@ export function ReplaceOpenCode({ onClose }: { onClose: () => void }) {
   }), []);
   const start = async () => {
     const r = await window.audial.installAgent("opencode");
-    setMovedTo(r.movedTo ?? null);
     if (r.started) setState("running");
     else setLink(r.link ?? null);
   };
@@ -203,18 +200,16 @@ export function ReplaceOpenCode({ onClose }: { onClose: () => void }) {
     await window.audial.switchAgent("opencode");
   };
   return (
-    <div className="dialog wide" role="dialog" aria-label={`Install OpenCode ${OPENCODE_V1}`}>
-      <h3>Install OpenCode {OPENCODE_V1}</h3>
-      <p className="small">{OPENCODE_V2_TEXT}</p>
-      <p className="muted small">Installing it replaces OpenCode 2. Your OpenCode 2 chats and sign-ins are kept in a folder
-        beside OpenCode's own, and you sign in to OpenCode again.</p>
-      {state === "idle" && !link && <button className="btn-run" onClick={() => void start()}>Install OpenCode {OPENCODE_V1}</button>}
+    <div className="dialog wide" role="dialog" aria-label={`Install OpenCode ${OPENCODE_V2}`}>
+      <h3>Install OpenCode {OPENCODE_V2}</h3>
+      <p className="small">{OPENCODE_UPDATE_TEXT}</p>
+      <p className="muted small">It replaces the OpenCode you have. Your OpenCode chats and sign-ins stay.</p>
+      {state === "idle" && !link && <button className="btn-run" onClick={() => void start()}>Install OpenCode {OPENCODE_V2}</button>}
       {link && <p className="small">Install it from <a href="#" onClick={(e) => { e.preventDefault(); void window.audial.openExternal(link); }}>its download page</a>, then restart Assist.</p>}
-      {movedTo && <p className="muted small">OpenCode 2's chats and sign-ins were moved to {movedTo}.</p>}
       {state !== "idle" && <TerminalPane />}
       {state === "failed" && <p className="bad small">The installer didn't finish. Check the terminal above, then try again.</p>}
-      {state === "still-v2" && <p className="bad small">OpenCode {found?.version} is still the one found, at {found?.path}. Uninstall
-        OpenCode 2 the way you installed it, then try again.</p>}
+      {state === "still-v2" && <p className="bad small">OpenCode {found?.version} is still the one found, at {found?.path}. Update it
+        to {OPENCODE_V2} (or uninstall it) the way you installed it, then try again.</p>}
       {state === "done" && <p className="ok small"><Icon name="check" size={14} /> OpenCode {found?.version} installed.
         {signingIn ? " Sign in in the terminal above, then start it." : " Sign in to it, then start it."}</p>}
       <div className="row">

@@ -14,7 +14,7 @@ export interface Hub { path: string; close(): Promise<void> }
 
 // pre-edit: the fence's gate before a file edit, which fails closed: Claude Code's (hooks/audial-gate) and OpenCode's
 // (its plugin, resources/opencode-plugin.js).
-const HOOKS: Record<AgentId, string[]> = { claude: ["prompt", "stop", "pre-edit"], codex: ["turn-end"], opencode: ["turn-end", "pre-edit"] };
+const HOOKS: Record<AgentId, string[]> = { claude: ["prompt", "stop", "pre-edit"], codex: ["turn-end"], opencode: ["turn-end", "pre-edit", "plugin-ready"] };
 const MAX_BODY = 1 << 20;
 /** A file edit carries the file's new text, which can be longer than any other hook's body: the gate needs its path. */
 const MAX_EDIT_BODY = 64 << 20;

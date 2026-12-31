@@ -9,12 +9,13 @@ import { CH } from "../shared/ipc";
 import { SPEEDS, viewFor, type AgentId, type AudialPending, type AudialStatus, type ChatStyle, type Settings, type Speed, type Workspace } from "../shared/types";
 import { codexRoots, prepareCodexHome, userCodexHome } from "./agents/codex";
 import { detectAgent, detectAgents, signInArgs } from "./agents/detect";
-import { OPENCODE_V2_TEXT } from "../shared/opencode";
-import { installCommand, INSTALL_LINKS, moveOpenCodeDataAside, setupShell } from "./agents/install";
+import { opencodeSupport, OPENCODE_UPDATE_TEXT } from "../shared/opencode";
+import { installCommand, INSTALL_LINKS, setupShell } from "./agents/install";
 import { buildLaunch } from "./agents/launch";
 import { ClaudeChat } from "./chat/claude";
 import { CodexChat } from "./chat/codex";
 import { OpenCodeChat, sweepStaleServers } from "./chat/opencode";
+import { OpenCode2Chat } from "./chat/opencode2";
 import { ChatSession } from "./chat/session";
 import { notifyNeedsYou } from "./notify";
 import { signIn, signOut, status as audialStatus } from "./audial/auth";
@@ -242,6 +243,11 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
         const roots = editRoots(launch, ws && runner ? { launchId: runner.launchId, dir: ws.dir } : null);
         return agent === "opencode" ? pluginEditReply(payload, roots) : preEditReply(payload, roots);
       }
+      // OpenCode 2's plugin (the fence) has started: the terminal view runs on.
+      if (agent === "opencode" && event === "plugin-ready") {
+        runner?.pluginReady(launch);
+        return "";
+      }
       if (agent === "claude" && event === "prompt") {
         // A late hook from an agent the app already replaced takes nothing meant for the current one.
         if (!turns.isCurrentLaunch(launch)) return promptContext(live.state, null);
@@ -289,9 +295,9 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
       const env = await envP;
       const info = await detectAgent(agent, envFor(agent, env));
       if (!info.path) throw new Error(`${agent} isn't installed`);
-      if (info.unsupported) { // OpenCode 2: say why, with the button that installs the one Assist runs
-        notices.add("opencode-v2", OPENCODE_V2_TEXT);
-        throw Object.assign(new Error(`OpenCode ${info.version} isn't supported yet`), { shown: true });
+      if (info.unsupported) { // an OpenCode 2 Assist can't run: say why, with the button that installs the one it runs
+        notices.add("opencode-v2", OPENCODE_UPDATE_TEXT);
+        throw Object.assign(new Error(`OpenCode ${info.version} isn't supported`), { shown: true });
       }
       cliVersions.set(agent, info.version);
       usage?.aiDetected(agent, info.version);
@@ -310,11 +316,13 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     turns,
     agent: () => settings.agent,
     style: (agent) => viewFor(agent, settings.chatStyle),
-    chat: (agent, logFile, ws) => withTip(new ChatSession({
+    chat: (agent, logFile, ws, spec) => withTip(new ChatSession({
       agent, logFile, context: chatContextFor(agent, live, turns, mirror), steps: stepsFor(ws, agent), results: audialRuns(ws),
       // A message read mid-reply gets only the [Live] line (Claude Code's from its prompt hook).
       steerContext: agent === "claude" ? undefined : () => liveContextText(live.state),
-      adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION) : new OpenCodeChat(),
+      // OpenCode by the version its launch was made for.
+      adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION)
+        : spec.chat?.opencode2 ? new OpenCode2Chat() : new OpenCodeChat(),
       // Audial's jobs, for a user without a plan (audial/gate.ts).
       gate: (raw, turn) => {
         const tool = audialJobOf(raw, manifest);
@@ -389,6 +397,8 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   const scrollback = new Scrollback();
   runner.on("data", (d: string) => send(CH.terminalData, d, scrollback.push(d)));
   runner.on("paste", (t: string) => send(CH.terminalPaste, t));
+  // The terminal view holds the user's input until OpenCode 2's plugin (the fence) has started: a line says so.
+  runner.on("holding", (t: string | null) => (t ? notices.add("starting", t) : notices.dismiss("starting")));
   let shownSet: string | null = null;
   runner.on("started", ({ workspace, resumed }: { workspace: { id: string }; resumed?: boolean }) => {
     log.step("assistant ready", `${((Date.now() - launchedAt) / 1000).toFixed(1)}s after launch`);
@@ -453,25 +463,19 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   });
   handle(CH.installAgent, async (agent: AgentId) => {
     const env = await envP;
-    const replacing = agent === "opencode" && !!(await detectAgent(agent, envFor(agent, env))).unsupported;
-    const cmd = installCommand(agent, env, process.platform, replacing);
+    const cmd = installCommand(agent, env, process.platform);
     if (!cmd) return { started: false, command: null, link: INSTALL_LINKS[agent] };
-    let movedTo: string | null = null;
-    if (replacing) {
-      try { movedTo = moveOpenCodeDataAside(env); } catch (e: any) { log.step("opencode", `couldn't move OpenCode 2's data aside: ${e?.message ?? e}`); }
-      if (movedTo) log.step("opencode", "moved OpenCode 2's data folder aside");
-    }
     installedSinceDetect = true;
     const sh = setupShell(cmd, env);
     runSetup(sh.file, sh.args, p.root, env);
-    return { started: true, command: cmd, ...(movedTo ? { movedTo } : {}) };
+    return { started: true, command: cmd };
   });
   handle(CH.signInAgent, async (agent: AgentId) => {
     const env = envFor(agent, await envP);
     const info = await detectAgent(agent, env);
     if (!info.path) throw new Error(`${agent} isn't installed`);
     // Claude Code: signing in here, in the parent of every set's workspace, also answers its one-time folder trust.
-    runSetup(info.path, signInArgs(agent), p.root, env);
+    runSetup(info.path, signInArgs(agent, info.version), p.root, env);
   });
   handle(CH.stopTerminal, () => killSetup());
   ipcMain.on(CH.terminalInput, (_e, d: string) => (setupTerm ? setupTerm.write(d) : runner.write(d)));

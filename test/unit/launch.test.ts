@@ -14,6 +14,7 @@ import { appInstructions } from "../../src/main/workspace";
 import { fenceShellScript } from "../../src/main/agents/opencode";
 import { commandLine } from "../../src/main/agents/quote";
 import { seatbeltProfile } from "../../src/main/undo/fence";
+import { paths } from "../../src/main/paths";
 import { tmpdir, WIN } from "./helpers";
 
 const U = "11111111-2222-4333-8444-555555555555";
@@ -584,6 +585,54 @@ test("opencode chat style: serve on 127.0.0.1 with its own config folder, the pl
   expect(s.chat).toEqual({ resumeId: null, title: "Sunrise", speed: "thorough" });
 });
 
+test("OpenCode 2.7: its own tool server form (no limit on a call's time), rules V1 has no words for, its own server", () => {
+  const v2 = (over: Partial<LaunchContext> = {}) => mac(() => buildLaunch(ctx("opencode", { agentVersion: "2.7.0", ...over })));
+  const s = v2();
+  const cfg = ctx("opencode").configDir;
+  // The terminal app runs its own server: joined to the user's shared background service, Assist's tool servers and
+  // plugin would never load.
+  expect(s.args).toEqual(["--standalone", s.cwd]);
+  expect(v2({ resumeId: "ses_abcdef1" }).args).toEqual(["--standalone", "--session", "ses_abcdef1", s.cwd]);
+  expect(v2({ style: "chat" }).args).toEqual(["serve", "--hostname", "127.0.0.1", "--port", "0"]);
+  const oc = json(s, "opencode.json");
+  expect(oc.mcp.servers["audial-live"]).toEqual({ type: "local", command: [ctx("opencode").servers.live.command, ...ctx("opencode").servers.live.args],
+    environment: { AUDIAL_APP_SOCKET: path.join(home, "hub.sock") }, timeout: { startup: 60000, catalog: 60000 } });
+  expect(Object.keys(oc.mcp.servers)).toEqual(["audial-live", "audial"]);
+  // The V1 map still says the per-tool rules (OpenCode 2 converts it); its own rules come after it.
+  expect(oc.permission["audial-live_delete_tracks"]).toBe("ask");
+  expect(oc.permission.external_directory).toBe("deny");
+  expect(oc.permission.bash).toBe("ask");
+  expect(oc.permissions).toEqual([
+    { action: "execute", resource: "*", effect: "deny" },
+    { action: "automation_*", resource: "*", effect: "deny" },
+    { action: "opencode_session_*", resource: "*", effect: "deny" },
+    { action: "opencode_worktree_*", resource: "*", effect: "deny" },
+    // Its sub-agents always run in the background, past the end of the turn.
+    { action: "subagent", resource: "*", effect: "deny" },
+  ]);
+  expect(json(v2({ style: "chat" }), "opencode.json").permission.question).toBe("deny");
+  expect(oc.permission.question).toBeUndefined();
+  expect(oc.shell).toBe(path.join(cfg, "fence-shell", "sh"));
+  expect(file(s, "audial.js").content).toBe(fs.readFileSync(path.join(__dirname, "../../resources/opencode-plugin.js"), "utf8"));
+  // OpenCode 2 has no OPENCODE_PURE or question switch, and warns about an empty OPENCODE_CONFIG_CONTENT.
+  expect(s.env).toMatchObject({ OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_CONFIG: path.join(cfg, "opencode.json"),
+    OPENCODE_CONFIG_DIR: path.join(cfg, "opencode"), OPENCODE_CONFIG_CONTENT: "{}" });
+  expect(s.env.OPENCODE_PURE).toBeUndefined();
+  expect(s.env.OPENCODE_ENABLE_QUESTION_TOOL).toBeUndefined();
+  // The terminal view: no plugin, no fence, so the app stops a terminal whose plugin doesn't say it started (the chat
+  // view checks OpenCode's plugin list itself); 1.19's plugin can't fail that way unseen (its config hook).
+  expect(s.readyWithinMs).toBe(5_000);
+  expect(v2({ style: "chat" }).readyWithinMs).toBeUndefined();
+  expect(mac(() => buildLaunch(ctx("opencode", { agentVersion: "1.19.6" }))).readyWithinMs).toBeUndefined();
+  // The chat view picks its adapter by the launch itself (not the version the app last saw).
+  expect(v2({ style: "chat" }).chat?.opencode2).toBe(true);
+  expect(mac(() => buildLaunch(ctx("opencode", { agentVersion: "1.19.6", style: "chat" }))).chat?.opencode2).toBeUndefined();
+  // Off macOS commands are off, in OpenCode 2's words too (bash converts to its shell).
+  expect(json(on("win32", () => buildLaunch(ctx("opencode", { agentVersion: "2.7.0" }))), "opencode.json").permission.bash).toBe("deny");
+  // 1.19 as before.
+  expect(json(mac(() => buildLaunch(ctx("opencode", { agentVersion: "1.19.6" }))), "opencode.json").mcp.audial.timeout).toBe(60000);
+});
+
 test("both views load the plugin and deny external directories", () => {
   const cfg = ctx("opencode").configDir;
   for (const style of ["terminal", "chat"] as const) {
@@ -600,6 +649,8 @@ test("both views load the plugin and deny external directories", () => {
       expect(oc.lsp).toBe(false);
       // The sandbox profile the plugin runs each command under: the work folder (and temp folders) writable.
       expect(s.env.AUDIAL_FENCE).toBe(path.join(cfg, "fence.sb"));
+      // What OpenCode's own read tools (outside the sandbox) mustn't read either: Live's session folder.
+      expect(s.env.AUDIAL_NO_READ).toBe(mac(() => path.dirname(paths().liveSession))); // built as macOS paths here
       expect(file(s, "fence.sb").path).toBe(path.join(cfg, "fence.sb"));
       // ...and Live's session folder unreadable (its token would let a command drive Live).
       expect(file(s, "fence.sb").content).toBe(mac(() => seatbeltProfile([s.cwd], [path.join(home, ".audial", "live")])));

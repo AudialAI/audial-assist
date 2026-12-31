@@ -1,4 +1,4 @@
-// OpenCode 1.19 (V1 config): a config file (MCP servers + per-tool permission) and Assist's plugin (the fence, and in
+// OpenCode 1.19 and 2.7: a config file (MCP servers + per-tool permission) and Assist's plugin (the fence, and in
 // the terminal view the end of each turn), both in the app's own folder (OPENCODE_CONFIG, OPENCODE_CONFIG_DIR). The
 // set's folder holds no OpenCode config, and OpenCode is told to ignore any found there: Codex, sandboxed to that
 // folder, could plant a plugin OpenCode would run. With project files off, the app's instructions are named in the
@@ -7,9 +7,14 @@
 // OpenCode 1.19.3 src/config/config.ts and src/config/paths.ts have no switch for that short of moving the config
 // folder, which would lose the model and provider they picked). The plugin's config hook puts the keys the fence needs
 // back to the app's, and the plugin refuses tools that aren't OpenCode's own or Assist's servers'.
+// OpenCode 2 reads the same V1-shaped file (it converts it as it loads it) and the same plugin file (its V2 half). Its
+// own keys are added where the conversion falls short: tool servers in its own form (a V1 timeout would also cap each
+// tool call at 60 s, and Audial's jobs take minutes) and rules V1 has no words for. OPENCODE_CONFIG_DIR replaces its
+// global config folder, so the user's own plugins and tool servers don't load at all there.
 import fs from "node:fs";
 import path from "node:path";
 import type { LaunchContext, LaunchSpec } from "../../shared/types";
+import { opencodeSupport } from "../../shared/opencode";
 import { paths, resourcesDir } from "../paths";
 import { commandsFenced, seatbeltProfile } from "../undo/fence";
 import { appInstructions } from "../workspace";
@@ -38,9 +43,29 @@ export function opencodeToolName(server: string, tool: string): string {
   return `${server}_${tool}`.replace(/[^A-Za-z0-9_-]/g, "_");
 }
 
+/** How long OpenCode 2's terminal app has to load Assist's plugin. */
+const OPENCODE_READY_MS = 5_000; // it takes well under a second
+
+/** OpenCode 2's own rules, after the ones converted from `permission` (the last rule that matches wins). */
+const V2_RULES = [
+  // MCP's code mode off: each tool reaches the model by its own name, with its own permission card per call (in code
+  // mode one `execute` call runs a script that can chain several).
+  { action: "execute", resource: "*", effect: "deny" },
+  // Prompts scheduled to run later, outside the app; sessions and worktrees in other folders.
+  { action: "automation_*", resource: "*", effect: "deny" },
+  { action: "opencode_session_*", resource: "*", effect: "deny" },
+  { action: "opencode_worktree_*", resource: "*", effect: "deny" },
+  // Sub-agents: OpenCode 2 always runs them in the background, past the end of the turn, where Stop doesn't reach them
+  // and what they change isn't in History (the plugin refuses them too).
+  { action: "subagent", resource: "*", effect: "deny" },
+];
+
 export function opencodeLaunch(c: LaunchContext): LaunchSpec {
+  const v2 = opencodeSupport(c.agentVersion) === "v2";
+  // OpenCode 2: no limit on a tool call's time (its default), only on starting the server and listing its tools.
   const local = (s: { command: string; args: string[]; env: Record<string, string> }) =>
-    ({ type: "local", command: [s.command, ...s.args], environment: s.env, timeout: OPENCODE_MCP_TIMEOUT_MS });
+    ({ type: "local", command: [s.command, ...s.args], environment: s.env,
+      timeout: v2 ? { startup: OPENCODE_MCP_TIMEOUT_MS, catalog: OPENCODE_MCP_TIMEOUT_MS } : OPENCODE_MCP_TIMEOUT_MS });
   const permission: Record<string, "allow" | "ask" | "deny"> = {};
   for (const [server, tool, a] of toolRules(c.manifest, c.freedom, c.style)) permission[opencodeToolName(server, tool)] = a;
   // OpenCode runs shell commands without asking by default. The set's folder can hold text another agent wrote,
@@ -59,10 +84,13 @@ export function opencodeLaunch(c: LaunchContext): LaunchSpec {
   // The chat view has no picker for OpenCode's question tool (a question would hang the reply), so it is off there;
   // the model asks in text instead. `question` is a key of the V1 permission map (opencode-openapi.json, PermissionConfig).
   if (c.style === "chat") permission.question = "deny";
+  const servers = { [SERVER_NAMES.live]: local(c.servers.live), [SERVER_NAMES.audial]: local(c.servers.audial) };
   const config = {
     $schema: "https://opencode.ai/config.json",
-    mcp: { [SERVER_NAMES.live]: local(c.servers.live), [SERVER_NAMES.audial]: local(c.servers.audial) },
+    mcp: v2 ? { servers } : servers,
+    // OpenCode 2 turns this map into its rules (bash is its shell), then adds `permissions`.
     permission,
+    ...(v2 ? { permissions: V2_RULES } : {}),
     // Formatters and language servers are programs OpenCode runs itself, outside the sandbox, and can be ones a command
     // put in the work folder (a project's own prettier, say): off, as they are by default, whatever the user's own
     // config says.
@@ -86,25 +114,33 @@ export function opencodeLaunch(c: LaunchContext): LaunchSpec {
   // Two of the user's own settings are turned off: OPENCODE_PURE turns every plugin off, the fence's too ("0": OpenCode
   // refuses an empty one), and OPENCODE_CONFIG_CONTENT's plugins would come after the app's (OpenCode 1.19.3
   // src/plugin/index.ts, src/config/config.ts). The question tool is always built in (in the chat view it's denied), so
-  // the plugin can tell it from a custom tool of that name.
-  const env = { AUDIAL_APP_SOCKET: c.appSocket, ...(fenced ? { AUDIAL_FENCE: fenceFile } : {}),
+  // the plugin can tell it from a custom tool of that name. OpenCode 2 has no OPENCODE_PURE and always has the question
+  // tool; it warns about an empty OPENCODE_CONFIG_CONTENT ("{}" is an empty config).
+  // AUDIAL_NO_READ: what OpenCode's own read tools (they run in its server, outside the sandbox) mustn't read either,
+  // even through a link in the work folder (the plugin checks).
+  const env = { AUDIAL_APP_SOCKET: c.appSocket, ...(fenced ? { AUDIAL_FENCE: fenceFile } : {}), AUDIAL_NO_READ: path.dirname(paths().liveSession),
     OPENCODE_DISABLE_PROJECT_CONFIG: "1", OPENCODE_CONFIG: configFile, OPENCODE_CONFIG_DIR: configDir,
-    OPENCODE_PURE: "0", OPENCODE_CONFIG_CONTENT: "", OPENCODE_ENABLE_QUESTION_TOOL: "1" };
+    ...(v2 ? { OPENCODE_CONFIG_CONTENT: "{}" } : { OPENCODE_PURE: "0", OPENCODE_CONFIG_CONTENT: "", OPENCODE_ENABLE_QUESTION_TOOL: "1" }) };
   if (c.style === "chat") {
     // The chat view reads turn ends from the server's event stream: no hook in its environment, so the plugin only
-    // fences there.
+    // fences there. OpenCode 2's `serve` is its own server, even while the user's shared background service runs.
     return {
       file: c.agentPath,
       args: ["serve", "--hostname", "127.0.0.1", "--port", "0"],
       env,
       cwd: c.workspace.dir,
-      chat: { resumeId: c.resumeId, title: c.workspace.state.name || "Untitled set", speed: c.speed ?? "thorough" },
+      chat: { resumeId: c.resumeId, title: c.workspace.state.name || "Untitled set", speed: c.speed ?? "thorough", ...(v2 ? { opencode2: true as const } : {}) },
       files,
     };
   }
+  // OpenCode 2's terminal app joins the user's shared background service unless --standalone: there, Assist's tool
+  // servers and plugin would never load. A plugin that fails to start in OpenCode 2 is left out while OpenCode runs on,
+  // fence and all: the app holds what the user types until the plugin says it started, and stops OpenCode if it doesn't
+  // (the chat view checks OpenCode's plugin list itself).
   return {
     file: c.agentPath,
-    args: [...(c.resumeId ? ["--session", c.resumeId] : []), c.workspace.dir],
+    args: [...(v2 ? ["--standalone"] : []), ...(c.resumeId ? ["--session", c.resumeId] : []), c.workspace.dir],
+    ...(v2 ? { readyWithinMs: OPENCODE_READY_MS } : {}),
     // The plugin runs the hook: a path, or (Windows: uv and the Python hook) a JSON list.
     env: { ...env, AUDIAL_HOOK: c.hook.length === 1 ? c.hook[0] : JSON.stringify(c.hook) },
     cwd: c.workspace.dir,
@@ -112,4 +148,4 @@ export function opencodeLaunch(c: LaunchContext): LaunchSpec {
   };
 }
 
-export { isOpenCode2, OPENCODE_V1, OPENCODE_V2_TEXT } from "../../shared/opencode";
+export { opencodeSupport, OPENCODE_V1, OPENCODE_V2, OPENCODE_UPDATE_TEXT } from "../../shared/opencode";

@@ -90,8 +90,7 @@ export interface AudialApi {
   getSettings(): Promise<Settings>;
   saveSettings(s: Partial<Settings>): Promise<Settings>;
   detectAgents(): Promise<AgentInfo[]>;
-  /** movedTo: OpenCode 2's data folder, moved aside so OpenCode 1.19 can start (its chats and sign-ins are kept there). */
-  installAgent(agent: AgentId): Promise<{ started: boolean; command: string | null; link?: string; movedTo?: string }>;
+  installAgent(agent: AgentId): Promise<{ started: boolean; command: string | null; link?: string }>;
   signInAgent(agent: AgentId): Promise<void>;
   stopTerminal(): Promise<void>;
   /** The agent's output; `seq` numbers it (setup terminals send none). */

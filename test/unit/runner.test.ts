@@ -66,6 +66,8 @@ let exits: number;
 let runner: AgentRunner;
 let deps: RunnerDeps;
 let chatSets: string[];
+let chatSpecs: LaunchSpec[];
+let madeSpecs: LaunchSpec[] = [];
 const live = { state: { set_id: "abc" as string | null }, saveChatInSet: async (a: AgentId, id: string) => { setChats.push([a, id]); }, chatsFromSet: async () => ({}) as Record<string, string>,
   forgetChatInSet: async (a: AgentId) => { forgot.push(a); } };
 
@@ -76,16 +78,16 @@ function spec(agent: AgentId, ws: Workspace, resume: string | null, newId: strin
 
 beforeEach(() => {
   process.env.AUDIAL_TEST_HOME = tmpdir();
-  live.state.set_id = "abc"; ptys = []; setChats = []; forgot = []; live.chatsFromSet = async () => ({}); exits = 0; exitedWith = []; style = "terminal"; chats = []; endTurns = []; FakeChat.failWith = null; FakeChat.ids = []; FakeChat.gate = null; FakeChat.exit = null; FakeChat.speedAnswer = "applied"; FakeChat.reconnectAnswer = "done"; launches = []; adapters = []; chatSets = [];
+  live.state.set_id = "abc"; ptys = []; setChats = []; forgot = []; live.chatsFromSet = async () => ({}); exits = 0; exitedWith = []; style = "terminal"; chats = []; endTurns = []; FakeChat.failWith = null; FakeChat.ids = []; FakeChat.gate = null; FakeChat.exit = null; FakeChat.speedAnswer = "applied"; FakeChat.reconnectAnswer = "done"; launches = []; adapters = []; chatSets = []; chatSpecs = []; madeSpecs = [];
   deps = {
     terminal: () => new TerminalSession((file, args, opts) => { const p = new FakePty(file, args, opts); ptys.push(p); return p; }),
-    makeLaunch: async (agent, ws, resume, newId, st) => { launches.push({ resume, style: st }); const sp = spec(agent, ws, resume, newId); if (st === "chat") sp.chat = { resumeId: resume, title: "t" }; return sp; },
+    makeLaunch: async (agent, ws, resume, newId, st) => { launches.push({ resume, style: st }); const sp = spec(agent, ws, resume, newId); if (st === "chat") sp.chat = { resumeId: resume, title: "t" }; madeSpecs.push(sp); return sp; },
     env: async () => ({ PATH: "/usr/bin:/bin", HOME: "/x" }),
     live,
     turns: { agentExited: async (h) => { exits++; exitedWith.push(h ?? null); }, endTurn: async (a, payload, launch, o) => { endTurns.push([a, launch, o?.history]); } },
     agent: () => "claude",
     style: () => style,
-    chat: (agent, _logFile, ws) => { chatSets.push(ws.id); const c = new ChatSession({ agent, adapter: (adapters[adapters.push(new FakeChat()) - 1]), logFile: path.join(tmpdir(), "c.json") }); chats.push(c); return c; },
+    chat: (agent, _logFile, ws, sp) => { chatSets.push(ws.id); chatSpecs.push(sp); const c = new ChatSession({ agent, adapter: (adapters[adapters.push(new FakeChat()) - 1]), logFile: path.join(tmpdir(), "c.json") }); chats.push(c); return c; },
     configDir: (ws) => path.join(ws.dir, "cfg"),
   };
   runner = new AgentRunner(deps);
@@ -775,6 +777,8 @@ test("the terminal view records one action per turn", async () => {
   runner.terminalTurnEnd(runner.launchId);
   expect(store.list()).toHaveLength(5);
   expect(chatSets).toEqual(["abc"]); // the chat is made for its set (its work folder)
+  // ...and for the launch it runs (OpenCode's adapter is picked by it, not by the version the app last saw).
+  expect(chatSpecs).toEqual([madeSpecs.at(-1)]);
 });
 
 test("a terminal turn the app stops mid-turn is recorded as one action when it stops", async () => {
@@ -879,4 +883,76 @@ test("the terminal view records what a turn's Audial runs downloaded as one acti
   runner.terminalTurnEnd(runner.launchId);
   expect(store.list().find((r) => r.files.some((f) => f.path === mash))).toMatchObject({ source: "opencode", title: "Mashup Maker results: A – B" });
   expect(notices).toEqual([]);
+});
+
+test("a terminal launch that must report it started (OpenCode 2's plugin, the fence) is stopped if it doesn't, and says why", async () => {
+  const ws = openWorkspace("abc", "S");
+  const notices: string[] = [];
+  const exited: unknown[] = [];
+  runner.on("notice", (t: string) => notices.push(t));
+  runner.on("exited", (e: unknown) => exited.push(e));
+  const make = deps.makeLaunch;
+  deps.makeLaunch = async (...a) => ({ ...(await make(...a)), readyWithinMs: 80 });
+  // Reported in time: it runs on.
+  await runner.startFor(ws, "opencode");
+  runner.pluginReady(runner.launchId);
+  await new Promise((r) => setTimeout(r, 200));
+  expect(ptys[0].killed).toBe(false);
+  expect(runner.session).not.toBeNull();
+  // A late report from another launch counts for nothing.
+  const first = runner.launchId;
+  await runner.startFor(ws, "opencode");
+  runner.pluginReady(first);
+  await until(() => exited.length === 1, 2000);
+  expect(ptys[1].killed).toBe(true);
+  expect(runner.session).toBeNull();
+  expect(notices).toEqual([expect.stringContaining("Assist's OpenCode plugin")]);
+  // Launches that needn't report run on.
+  deps.makeLaunch = make;
+  await runner.startFor(ws, "opencode");
+  await new Promise((r) => setTimeout(r, 200));
+  expect(ptys[2].killed).toBe(false);
+});
+
+test("until such a launch's plugin reports it started, nothing typed or pasted reaches it; then it all goes", async () => {
+  const ws = openWorkspace("abc", "S");
+  const holding: (string | null)[] = [];
+  const pasted: string[] = [];
+  runner.on("holding", (t: string | null) => holding.push(t));
+  runner.on("paste", (t: string) => pasted.push(t));
+  const make = deps.makeLaunch;
+  deps.makeLaunch = async (...a) => ({ ...(await make(...a)), readyWithinMs: 5000 });
+  await runner.startFor(ws, "opencode");
+  expect(holding).toEqual([expect.stringContaining("Starting OpenCode's undo protection")]);
+  runner.write("rm -rf");
+  runner.paste("Make the drums louder\n"); // a quick action
+  runner.write("\r");
+  expect(ptys[0].written).toEqual([]);
+  expect(pasted).toEqual([]);
+  runner.resize(120, 40); // the window still sizes it
+  runner.pluginReady(runner.launchId);
+  expect(ptys[0].written).toEqual(["rm -rf", "\r"]);
+  expect(pasted).toEqual(["Make the drums louder"]);
+  expect(holding.at(-1)).toBeNull();
+  runner.write("x");
+  expect(ptys[0].written.at(-1)).toBe("x");
+});
+
+test("input held for a launch that never reports is dropped when it is stopped; the next launch starts clean", async () => {
+  const ws = openWorkspace("abc", "S");
+  const holding: (string | null)[] = [];
+  const exited: unknown[] = [];
+  runner.on("holding", (t: string | null) => holding.push(t));
+  runner.on("exited", (e: unknown) => exited.push(e));
+  const make = deps.makeLaunch;
+  deps.makeLaunch = async (...a) => ({ ...(await make(...a)), readyWithinMs: 60 });
+  await runner.startFor(ws, "opencode");
+  runner.write("hello\r");
+  await until(() => exited.length === 1, 2000);
+  expect(ptys[0].written).toEqual([]);
+  expect(holding.at(-1)).toBeNull();
+  deps.makeLaunch = make;
+  await runner.startFor(ws, "opencode");
+  runner.write("hi");
+  expect(ptys[1].written).toEqual(["hi"]);
 });

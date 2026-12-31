@@ -6,7 +6,7 @@ export type ToolKind = "read" | "write" | "destructive";
 
 export const AGENT_NAMES: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 
-/** unsupported: installed, but a version Assist can't run yet (OpenCode 2): the window offers the one it can. */
+/** unsupported: installed, but a version Assist can't run (an OpenCode 2 before 2.7, or a later major): the window offers the one it can. */
 export interface AgentInfo { id: AgentId; path: string | null; version: string | null; signedIn: boolean | null; unsupported?: boolean }
 
 export interface LaunchSpec {
@@ -17,8 +17,12 @@ export interface LaunchSpec {
   files: { path: string; content: string; mode?: number }[];
   /** Set only for style "chat": the saved chat to resume, the title to give a new one, and the speed it starts with.
    * roots (Codex): the folders its own file changes may write to, the work folder first (absent: cwd only). sandbox
-   * (Codex): each thread's sandbox, workspace-write on macOS, read-only elsewhere (absent: read-only). */
-  chat?: { resumeId: string | null; title: string; speed?: Speed; roots?: string[]; sandbox?: "workspace-write" | "read-only" };
+   * (Codex): each thread's sandbox, workspace-write on macOS, read-only elsewhere (absent: read-only). opencode2: an
+   * OpenCode 2 launch (its chat adapter is OpenCode 2's). */
+  chat?: { resumeId: string | null; title: string; speed?: Speed; roots?: string[]; sandbox?: "workspace-write" | "read-only"; opencode2?: true };
+  /** The terminal view: the app stops the assistant unless its plugin says it started (the hub's plugin-ready) in
+   * this many ms (OpenCode 2, whose fence is its plugin). */
+  readyWithinMs?: number;
 }
 
 export interface McpServerSpec { command: string; args: string[]; env: Record<string, string> }
@@ -220,4 +224,4 @@ export interface ExportFile { name: string; path: string; kind: "audio" | "midi"
 export type ProblemReport = { name: string; where: "downloads" | "desktop" | "temp" } | null;
 
 /** Notices shown as cards outside any turn (Audial plan, sign-in, the assistant stopping). */
-export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "opencode-v2" | "info"; text: string }
+export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "opencode-v2" | "starting" | "info"; text: string }

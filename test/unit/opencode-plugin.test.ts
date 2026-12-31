@@ -29,7 +29,7 @@ async function plugin(env: Record<string, string>, client?: unknown, directory?:
   clearEnv();
   Object.assign(process.env, env);
   const mod = await import(pathToFileURL(path.join(resourcesDir(), "opencode-plugin.js")).href + `?t=${Math.random()}`);
-  return mod.AudialAssist({ client, directory });
+  return mod.default.server({ client, directory }); // OpenCode 1.19 calls the default export's server()
 }
 
 test("the OpenCode plugin reports a top-level session's idle, and ignores sub-sessions", async () => {
