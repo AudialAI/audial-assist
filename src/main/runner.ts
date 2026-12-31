@@ -18,7 +18,8 @@ export interface RunnerDeps {
   /** The view this assistant starts in: the one the user chose, if it has it (shared/types.ts viewFor). A chat that
    * can't start falls back to the terminal for that run, for an assistant that has one. */
   style: (agent: AgentId) => ChatStyle;
-  chat: (agent: AgentId, logFile: string, ws: Workspace) => ChatSession;
+  /** spec: the launch it runs (its adapter can depend on it: OpenCode 2's). */
+  chat: (agent: AgentId, logFile: string, ws: Workspace, spec: LaunchSpec) => ChatSession;
   /** The set's work folder, where what the assistant changes becomes undoable actions (undo/steps.ts). */
   steps?: (ws: Workspace, agent: AgentId) => WorkSteps;
   configDir: (ws: Workspace) => string;
@@ -35,6 +36,9 @@ export interface RunnerDeps {
 const FAST_FAIL_MS = 5000;
 /** stop() waits this long at most for the assistant's process to exit (Quit, Restart, Switch AI, another set). */
 const STOP_WAIT_MS = 3000;
+/** What the user is told when a terminal launch that must report it started (LaunchSpec.readyWithinMs) didn't. */
+export const NOT_READY_NOTICE = "Assist stopped the assistant: Assist's OpenCode plugin, which makes sure every change can be undone, "
+  + "didn't start. Install OpenCode 2.7.0, then restart the assistant.";
 
 export class AgentRunner extends EventEmitter {
   workspace: Workspace | null = null;
@@ -58,7 +62,34 @@ export class AgentRunner extends EventEmitter {
    * carries. */
   private term: { steps: WorkSteps; agent: AgentId; failed: boolean; turn: string | null } | null = null;
 
+  /** Launches whose plugin said it started (pluginReady), and the timer that stops the one that hasn't. */
+  private readied = new Set<string>();
+  private readyTimer: NodeJS.Timeout | null = null;
+
   constructor(private deps: RunnerDeps) { super(); }
+
+  /** A launch's plugin has started (OpenCode 2's, the fence: the hub's plugin-ready). */
+  pluginReady(launch: string | null): void {
+    if (!launch) return;
+    this.readied.add(launch);
+    if (launch === this.launchId && this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null; }
+  }
+
+  /** The terminal view: stops this launch unless its plugin says it started within `ms`. */
+  private requireReady(launchId: string, ms: number): void {
+    if (this.readyTimer) clearTimeout(this.readyTimer);
+    this.readyTimer = null;
+    if (this.readied.has(launchId)) return;
+    this.readyTimer = setTimeout(() => {
+      this.readyTimer = null;
+      void this.serial(async () => {
+        if (this.launchId !== launchId || !this.session || this.readied.has(launchId)) return;
+        this.emit("notice", NOT_READY_NOTICE);
+        await this.halt();
+        this.emit("exited", { code: null });
+      });
+    }, ms);
+  }
 
   private serial(fn: () => Promise<void>): Promise<void> {
     const next = this.queue.then(fn, fn);
@@ -189,6 +220,7 @@ export class AgentRunner extends EventEmitter {
 
   /** Stops whatever runs or is starting, before the next start (or for stop()). */
   private async halt(): Promise<void> {
+    if (this.readyTimer) { clearTimeout(this.readyTimer); this.readyTimer = null; }
     const s = this.session;
     const c = this.chat;
     const st = this.starting;
@@ -265,6 +297,7 @@ export class AgentRunner extends EventEmitter {
     setLastAgent(ws, agent);
     this.emit("launch", launchId);
     this.emit("started", { agent, workspace: ws, resumed: !!resumeId });
+    if (spec.readyWithinMs) this.requireReady(launchId, spec.readyWithinMs);
   }
 
   private setStyle(style: ChatStyle): void {
@@ -278,7 +311,7 @@ export class AgentRunner extends EventEmitter {
   private async startChat(ws: Workspace, agent: AgentId, spec: LaunchSpec, launchId: string, fresh: boolean): Promise<void> {
     const env = await this.deps.env();
     if (this.closing) return;
-    const session = this.deps.chat(agent, path.join(this.deps.configDir(ws), `chat-${agent}.json`), ws);
+    const session = this.deps.chat(agent, path.join(this.deps.configDir(ws), `chat-${agent}.json`), ws, spec);
     session.on("event", (seq: number, e: ChatEvent) => this.emit("chat", seq, e));
     session.on("chat-id", (id: string) => { void this.saveChatFor(ws, agent, id); });
     session.on("turn-end", (e?: { turn?: string | null }) => {

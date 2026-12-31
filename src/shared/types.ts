@@ -17,8 +17,12 @@ export interface LaunchSpec {
   files: { path: string; content: string; mode?: number }[];
   /** Set only for style "chat": the saved chat to resume, the title to give a new one, and the speed it starts with.
    * roots (Codex): the folders its own file changes may write to, the work folder first (absent: cwd only). sandbox
-   * (Codex): each thread's sandbox, workspace-write on macOS, read-only elsewhere (absent: read-only). */
-  chat?: { resumeId: string | null; title: string; speed?: Speed; roots?: string[]; sandbox?: "workspace-write" | "read-only" };
+   * (Codex): each thread's sandbox, workspace-write on macOS, read-only elsewhere (absent: read-only). opencode2: an
+   * OpenCode 2 launch (its chat adapter is OpenCode 2's). */
+  chat?: { resumeId: string | null; title: string; speed?: Speed; roots?: string[]; sandbox?: "workspace-write" | "read-only"; opencode2?: true };
+  /** The terminal view: the app stops the assistant unless its plugin says it started (the hub's plugin-ready) in
+   * this many ms (OpenCode 2, whose fence is its plugin). */
+  readyWithinMs?: number;
 }
 
 export interface McpServerSpec { command: string; args: string[]; env: Record<string, string> }

@@ -27,7 +27,10 @@ async function signedIn(id: AgentId, bin: string, env: Record<string, string>, v
     if (r.code === 0) return true;
     return r.code === null ? null : false;
   }
-  if (opencodeSupport(ver) !== "v1") return opencode2SignedIn(bin, env);
+  // An OpenCode Assist can't run: nothing is run (its sign-in command may not take --standalone, and without it
+  // OpenCode 2 leaves its shared background service running).
+  if (opencodeSupport(ver) === "update") return null;
+  if (opencodeSupport(ver) === "v2") return opencode2SignedIn(bin, env);
   const r = await run(bin, ["providers", "list"], env);
   const m = (r.stdout + r.stderr).replace(/\x1b\[[0-9;]*m/g, "").match(/(\d+)\s+credentials?/);
   return r.code === 0 && m ? Number(m[1]) > 0 : null;

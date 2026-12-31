@@ -101,3 +101,28 @@ test("in a set: OpenCode 2.7's terminal view runs its own server (--standalone),
     expect(start?.args[0]).toBe("--standalone");
   } finally { await app.close(); await live.stop(); }
 });
+
+test("in a set: an OpenCode 2.7 terminal whose Assist plugin never says it started is stopped, and the card says why", async () => {
+  const { home, f, live } = setUp("terminal");
+  await live.start();
+  const app = await launch(home, appEnv(home, f, { FAKE_OPENCODE_VERSION: "2.7.0", FAKE_NO_PLUGIN: "1" }));
+  try {
+    const w = await app.firstWindow();
+    await expect(w.getByTestId("terminal")).toContainText("fake opencode ready");
+    await expect(w.locator(".notice", { hasText: "Assist's OpenCode plugin" })).toBeVisible({ timeout: 25_000 });
+    await expect(w.locator(".notice", { hasText: "The assistant stopped." })).toBeVisible();
+  } finally { await app.close(); await live.stop(); }
+});
+
+test("in a set: an OpenCode 2.7 terminal whose plugin says it started runs on", async () => {
+  const { home, f, live } = setUp("terminal");
+  await live.start();
+  const app = await launch(home, appEnv(home, f, { FAKE_OPENCODE_VERSION: "2.7.0" }));
+  try {
+    const w = await app.firstWindow();
+    await expect(w.getByTestId("terminal")).toContainText("fake opencode ready");
+    await w.waitForTimeout(17_000);
+    await expect(w.locator(".notice", { hasText: "Assist's OpenCode plugin" })).toHaveCount(0);
+    await expect(w.locator(".notice", { hasText: "The assistant stopped." })).toHaveCount(0);
+  } finally { await app.close(); await live.stop(); }
+});

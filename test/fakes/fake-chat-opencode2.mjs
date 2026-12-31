@@ -29,6 +29,7 @@ export async function run(args) {
   let turnActive = false;
   let mcpAsked = 0;
   let defaultAsked = 0;
+  let pluginAsked = 0;
   const msg = "msg_a0001";
 
   const emit = (type, data) => {
@@ -93,6 +94,13 @@ export async function run(args) {
       end("session.execution.failed", { error: { type: "provider.auth", message: "The provider refused the key." } });
     } else if (t.includes("retry")) {
       for (const attempt of [1, 2]) emit("session.retry.scheduled", { sessionID: SESSION, assistantMessageID: msg, attempt, at: Date.now(), error: { type: "provider.transport", message: "ECONNREFUSED" } });
+    } else if (t.includes("job")) {
+      // One of Audial's jobs, which asks.
+      tool(SESSION, "call_job", "audial_stem_split", { file: "a.wav" });
+      ask(SESSION, `per_job${seq}`, "audial_stem_split", ["*"], (d, message) => {
+        if (d === "reject") rejected(SESSION, "call_job", message); else ok(SESSION, "call_job", "ok");
+        end();
+      }, { file: "a.wav" });
     } else if (t.includes("mcp")) {
       tool(SESSION, "call_mcp", "audial-live_transport", { tempo: 121 });
       ok(SESSION, "call_mcp", "{\n  \"tempo\": 121.0\n}");
@@ -179,6 +187,23 @@ export async function run(args) {
         end();
       } else if (req.method === "GET" && p === "/api/model") {
         json({ data: MODELS.map((x) => ({ ...x, key: "SECRET-KEY-123" })) });
+      } else if (req.method === "GET" && p === "/api/plugin") {
+        // Like the real one: none until the folder has started; then Assist's plugin, as FAKE_PLUGIN says.
+        const how = process.env.FAKE_PLUGIN || "active";
+        const dir = process.env.OPENCODE_CONFIG_DIR || "/nowhere";
+        const ours = (status, file = `${dir}/plugins/audial.js`) => ({ id: "audial.assist", source: { type: "local", path: file }, features: { server: true },
+          state: status === "failed" ? { status, error: "Error: api changed" } : { status } });
+        const builtin = { id: "opencode.agent", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } };
+        const asked = ++pluginAsked;
+        let list;
+        if (asked === 1) list = [];
+        else if (how === "missing") list = [builtin];
+        else if (how === "elsewhere") list = [builtin, ours("active", "/elsewhere/plugins/audial.js")];
+        else if (how === "twice") list = [builtin, ours("active"), ours("active")];
+        else if (how === "pending") list = [builtin, ours("pending")];
+        else if (how === "pending-then-active") list = [builtin, ours(asked < 5 ? "pending" : "active")];
+        else list = [builtin, ours(how)];
+        json({ location: { directory: process.cwd() }, data: list });
       } else if (req.method === "GET" && p === "/api/model/default") {
         // Like the real one, none until the folder has started.
         json({ data: ++defaultAsked > 1 ? MODELS[0] : null });

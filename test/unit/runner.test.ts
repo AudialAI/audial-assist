@@ -66,6 +66,8 @@ let exits: number;
 let runner: AgentRunner;
 let deps: RunnerDeps;
 let chatSets: string[];
+let chatSpecs: LaunchSpec[];
+let madeSpecs: LaunchSpec[] = [];
 const live = { state: { set_id: "abc" as string | null }, saveChatInSet: async (a: AgentId, id: string) => { setChats.push([a, id]); }, chatsFromSet: async () => ({}) as Record<string, string>,
   forgetChatInSet: async (a: AgentId) => { forgot.push(a); } };
 
@@ -76,16 +78,16 @@ function spec(agent: AgentId, ws: Workspace, resume: string | null, newId: strin
 
 beforeEach(() => {
   process.env.AUDIAL_TEST_HOME = tmpdir();
-  live.state.set_id = "abc"; ptys = []; setChats = []; forgot = []; live.chatsFromSet = async () => ({}); exits = 0; exitedWith = []; style = "terminal"; chats = []; endTurns = []; FakeChat.failWith = null; FakeChat.ids = []; FakeChat.gate = null; FakeChat.exit = null; FakeChat.speedAnswer = "applied"; FakeChat.reconnectAnswer = "done"; launches = []; adapters = []; chatSets = [];
+  live.state.set_id = "abc"; ptys = []; setChats = []; forgot = []; live.chatsFromSet = async () => ({}); exits = 0; exitedWith = []; style = "terminal"; chats = []; endTurns = []; FakeChat.failWith = null; FakeChat.ids = []; FakeChat.gate = null; FakeChat.exit = null; FakeChat.speedAnswer = "applied"; FakeChat.reconnectAnswer = "done"; launches = []; adapters = []; chatSets = []; chatSpecs = []; madeSpecs = [];
   deps = {
     terminal: () => new TerminalSession((file, args, opts) => { const p = new FakePty(file, args, opts); ptys.push(p); return p; }),
-    makeLaunch: async (agent, ws, resume, newId, st) => { launches.push({ resume, style: st }); const sp = spec(agent, ws, resume, newId); if (st === "chat") sp.chat = { resumeId: resume, title: "t" }; return sp; },
+    makeLaunch: async (agent, ws, resume, newId, st) => { launches.push({ resume, style: st }); const sp = spec(agent, ws, resume, newId); if (st === "chat") sp.chat = { resumeId: resume, title: "t" }; madeSpecs.push(sp); return sp; },
     env: async () => ({ PATH: "/usr/bin:/bin", HOME: "/x" }),
     live,
     turns: { agentExited: async (h) => { exits++; exitedWith.push(h ?? null); }, endTurn: async (a, payload, launch, o) => { endTurns.push([a, launch, o?.history]); } },
     agent: () => "claude",
     style: () => style,
-    chat: (agent, _logFile, ws) => { chatSets.push(ws.id); const c = new ChatSession({ agent, adapter: (adapters[adapters.push(new FakeChat()) - 1]), logFile: path.join(tmpdir(), "c.json") }); chats.push(c); return c; },
+    chat: (agent, _logFile, ws, sp) => { chatSets.push(ws.id); chatSpecs.push(sp); const c = new ChatSession({ agent, adapter: (adapters[adapters.push(new FakeChat()) - 1]), logFile: path.join(tmpdir(), "c.json") }); chats.push(c); return c; },
     configDir: (ws) => path.join(ws.dir, "cfg"),
   };
   runner = new AgentRunner(deps);
@@ -775,6 +777,8 @@ test("the terminal view records one action per turn", async () => {
   runner.terminalTurnEnd(runner.launchId);
   expect(store.list()).toHaveLength(5);
   expect(chatSets).toEqual(["abc"]); // the chat is made for its set (its work folder)
+  // ...and for the launch it runs (OpenCode's adapter is picked by it, not by the version the app last saw).
+  expect(chatSpecs).toEqual([madeSpecs.at(-1)]);
 });
 
 test("a terminal turn the app stops mid-turn is recorded as one action when it stops", async () => {
@@ -879,4 +883,33 @@ test("the terminal view records what a turn's Audial runs downloaded as one acti
   runner.terminalTurnEnd(runner.launchId);
   expect(store.list().find((r) => r.files.some((f) => f.path === mash))).toMatchObject({ source: "opencode", title: "Mashup Maker results: A – B" });
   expect(notices).toEqual([]);
+});
+
+test("a terminal launch that must report it started (OpenCode 2's plugin, the fence) is stopped if it doesn't, and says why", async () => {
+  const ws = openWorkspace("abc", "S");
+  const notices: string[] = [];
+  const exited: unknown[] = [];
+  runner.on("notice", (t: string) => notices.push(t));
+  runner.on("exited", (e: unknown) => exited.push(e));
+  const make = deps.makeLaunch;
+  deps.makeLaunch = async (...a) => ({ ...(await make(...a)), readyWithinMs: 80 });
+  // Reported in time: it runs on.
+  await runner.startFor(ws, "opencode");
+  runner.pluginReady(runner.launchId);
+  await new Promise((r) => setTimeout(r, 200));
+  expect(ptys[0].killed).toBe(false);
+  expect(runner.session).not.toBeNull();
+  // A late report from another launch counts for nothing.
+  const first = runner.launchId;
+  await runner.startFor(ws, "opencode");
+  runner.pluginReady(first);
+  await until(() => exited.length === 1, 2000);
+  expect(ptys[1].killed).toBe(true);
+  expect(runner.session).toBeNull();
+  expect(notices).toEqual([expect.stringContaining("Assist's OpenCode plugin")]);
+  // Launches that needn't report run on.
+  deps.makeLaunch = make;
+  await runner.startFor(ws, "opencode");
+  await new Promise((r) => setTimeout(r, 200));
+  expect(ptys[2].killed).toBe(false);
 });

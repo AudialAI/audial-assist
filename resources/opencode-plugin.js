@@ -19,6 +19,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 
 /** The fence's words (src/main/undo/fence.ts FENCE_MESSAGE): what OpenCode, and the model, are told on a refusal. */
@@ -29,7 +30,15 @@ const COMMAND_FENCE_MESSAGE = "Assist runs commands only inside this set's work 
 const TOOL_OFF_MESSAGE = "That tool is off in Assist, so every change can be undone. Use Assist's tools and the built-in ones instead.";
 /** ...and when a tool of the user's has taken the name of one of those. */
 const SHADOWED_MESSAGE = "That tool is off in Assist: a tool in your own OpenCode setup has the same name, and Assist can't undo what it does. Use Assist's tools and the other built-in ones instead.";
+/** ...when a command would run in the background, past the end of the turn. */
+const BACKGROUND_MESSAGE = "Assist runs commands only in the foreground, so every change can be undone and Stop can end it. Run it again without background or persistent.";
+/** ...when a read would reach Live's session folder, or leave the work folder through a link in it. */
+const READ_OFF_MESSAGE = "Assist can't read that: it is in Live's own folder, or a link in the work folder leads out of it.";
+/** ...for every tool, when the plugin couldn't put the fence in place. */
+const NOT_LOADED_MESSAGE = "Assist's OpenCode plugin didn't start, so Assist can't make sure every change can be undone, and no tool runs. Install OpenCode 2.7.0, then restart the assistant.";
 const SANDBOX = "/usr/bin/sandbox-exec";
+/** The longest OpenCode 2 waits for a command before it moves it to the background (its shell tool's cap). */
+const SHELL_WAIT_MS = 600_000;
 const ASK_TIMEOUT_MS = 5000;
 
 /** One word for sh: single quotes, each ' inside written as '\'' (the shell joins the pieces back). */
@@ -79,6 +88,45 @@ const MCP_RESOURCE_TOOLS = new Set(["list_mcp_resources", "list_mcp_resource_tem
 const toolPrefix = (server) => `${server.replace(/[^a-zA-Z0-9_-]/g, "_")}_`;
 
 const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+/** Where a path really is: links resolved; one that doesn't exist yet, its nearest folder that does, resolved, with the
+ * rest after it (src/main/undo/fence.ts real). */
+function realLocation(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    const up = path.dirname(p);
+    return up === p ? path.resolve(p) : path.join(realLocation(up), path.basename(p));
+  }
+}
+/** macOS's and Windows' disks don't tell case apart (as fence.ts fold). */
+const fold = (p) => (process.platform === "darwin" || process.platform === "win32" ? p.toLowerCase() : p);
+const within = (here, root) => {
+  const p = fold(here);
+  const r = fold(root);
+  return p === r || p.startsWith(r.endsWith(path.sep) ? r : r + path.sep);
+};
+
+/** May one of OpenCode's read tools (read, grep, glob) read this path (absent: the session's folder, which may)? Not when it is,
+ * where it really is, in a folder the app keeps from commands (AUDIAL_NO_READ: Live's session folder), nor when it is
+ * in the work folder as written but a link there leads out of it. Anything else is OpenCode's own rules' call (they
+ * judge the path as written). A path it can't read is no. */
+function readAllowed(p, directory) {
+  if (p === undefined) return true; // the session's folder
+  if (typeof p !== "string" || !p) return false;
+  if (!path.isAbsolute(p) && (typeof directory !== "string" || !path.isAbsolute(directory))) return false;
+  // As the kernel reads it (a link before ".." followed first) and as a tool that tidies the path first would.
+  const raw = path.isAbsolute(p) ? p : `${directory}${path.sep}${p}`;
+  const written = [raw, path.resolve(raw)];
+  if (p === "~" || /^~[\\/]/.test(p)) written.push(path.join(os.homedir(), p.slice(1)));
+  const noRead = (process.env.AUDIAL_NO_READ || "").split(path.delimiter).filter(Boolean).map(realLocation);
+  const dir = typeof directory === "string" && path.isAbsolute(directory) ? realLocation(directory) : null;
+  return written.every((w) => {
+    const real = realLocation(w);
+    if (noRead.some((n) => within(real, n) || within(w, n))) return false;
+    return !dir || !within(path.resolve(w), directory) || within(real, dir);
+  });
+}
 
 /** The app's own OpenCode config (OPENCODE_CONFIG, which the app writes), or null when it can't be read. */
 function appConfig() {
@@ -229,6 +277,8 @@ const AudialAssist = async ({ client, directory }) => {
         if (!fenceShellOk(live, app) || !args || typeof args.command !== "string") throw new Error(COMMAND_FENCE_MESSAGE);
         return;
       }
+      if (tool === "read" && !readAllowed(args ? args.filePath : null, directory)) throw new Error(READ_OFF_MESSAGE);
+      if ((tool === "grep" || tool === "glob") && !readAllowed(args ? args.path : undefined, directory)) throw new Error(READ_OFF_MESSAGE);
       const read = Object.prototype.hasOwnProperty.call(FILE_TOOLS, tool) ? FILE_TOOLS[tool] : null;
       if (!read) return;
       const paths = read(args);
@@ -257,18 +307,119 @@ const AudialAssist = async ({ client, directory }) => {
 
 /** OpenCode 2.7's own tools that Assist lets run (as its tool list names them). Left out: its tools that schedule
  * prompts (automation_*), open or prompt sessions and worktrees in other folders (opencode_session_*,
- * opencode_worktree_*), code mode's execute, and those it doesn't offer the model (classify, handoff). */
-const V2_TOOLS = new Set(["read", "glob", "grep", "edit", "write", "patch", "shell", "skill", "subagent", "websearch", "question",
+ * opencode_worktree_*), code mode's execute, those it doesn't offer the model (classify, handoff), and subagent: its
+ * sub-agents always run in the background, on past the end of the turn, where Stop doesn't reach them and what they
+ * change isn't in History. */
+const V2_TOOLS = new Set(["read", "glob", "grep", "edit", "write", "patch", "shell", "skill", "websearch", "question",
   "opencode_models", "opencode_list_mcp_events", "opencode_list_mcp_resources", "opencode_read_mcp_resource"]);
 
 const pathArg = (args) => (args && typeof args.path === "string" && args.path ? [args.path] : null);
+
+/** A patch's header lines, as OpenCode 2.7 reads them (after trimming each line). */
+const isPatchHead = (t) => t === "*** End Patch" || t.startsWith("*** Add File: ") || t.startsWith("*** Delete File: ")
+  || t.startsWith("*** Update File: ");
+
+/** Where an Update File's hunks end (the index of the next header, or of End Patch), or null when OpenCode 2.7 would
+ * refuse them. Its own reader, line for line (only the counts it checks are kept). */
+function updateHunksEnd(lines, s, end) {
+  const chunks = [];
+  let afterEof = false;
+  while (s < end) {
+    const r = lines[s];
+    const h = r.trimEnd();
+    if (afterEof) {
+      if (h === "") { s++; continue; }
+      if (h === "@@" || h.startsWith("@@ ")) afterEof = false;
+      else if (isPatchHead(h)) break;
+      else return null;
+    }
+    if (h === "*** End of File") {
+      const g = chunks.at(-1);
+      if (g && !g.old && !g.add) return null;
+      if (g) afterEof = true;
+      s++;
+      continue;
+    }
+    if (isPatchHead(h)) break;
+    if (h === "@@" || h.startsWith("@@ ")) {
+      const g = chunks.at(-1);
+      if (g && !g.old && !g.add) return null;
+      chunks.push({ old: 0, add: 0 });
+      s++;
+      continue;
+    }
+    if (!chunks.length) chunks.push({ old: 0, add: 0 });
+    const f = chunks.at(-1);
+    if (r === "" || r.startsWith(" ")) { f.old++; f.add++; s++; continue; }
+    if (r.startsWith("-")) { f.old++; s++; continue; }
+    if (r.startsWith("+")) { f.add++; s++; continue; }
+    return null;
+  }
+  const last = chunks.at(-1);
+  return last && (last.old || last.add) ? s : null;
+}
+
+/** Every file an OpenCode 2.7 patch names (added, deleted, updated, and moves' new names), read as OpenCode 2.7 reads
+ * it (its patch tool's parser, 2.7.0): a `cat <<EOF` around it taken off, CR line ends dropped, each header line
+ * trimmed, *** Begin Patch first and *** End Patch last. Null when OpenCode would refuse it, or it names none: refused. */
+function patchPathsV2(text) {
+  if (typeof text !== "string") return null;
+  const t = text.trim();
+  const heredoc = t.match(/^(?:cat\s+)?<<(['"]?)(\w+)\1\s*\n([\s\S]*?)\n\2\s*$/);
+  const lines = (heredoc ? heredoc[3] : t).split("\n").map((l) => (l.endsWith("\r") ? l.slice(0, -1) : l));
+  const end = lines.length - 1;
+  if (lines[0].trim() !== "*** Begin Patch" || end < 1 || lines[end].trim() !== "*** End Patch") return null;
+  const paths = [];
+  let i = 1;
+  while (i < end) {
+    const u = lines[i].trim();
+    if (i === 1 && u.startsWith("*** Environment ID:") && u.slice(19).trim()) { i++; continue; }
+    if (u.startsWith("*** Add File: ")) {
+      paths.push(u.slice(14).trim());
+      i++;
+      while (i < end && !isPatchHead(lines[i].trim())) {
+        if (!lines[i].startsWith("+")) return null;
+        i++;
+      }
+      continue;
+    }
+    if (u.startsWith("*** Delete File: ")) {
+      const next = lines[i + 1] === undefined ? undefined : lines[i + 1].trim();
+      if (i + 1 < end && next !== undefined && !isPatchHead(next)) return null;
+      paths.push(u.slice(17).trim());
+      i++;
+      continue;
+    }
+    if (u.startsWith("*** Update File: ")) {
+      let r = i + 1;
+      while (lines[r] !== undefined && lines[r].trimEnd() === "*** End of File") r++;
+      const f = lines[r] === undefined ? undefined : lines[r].trimEnd();
+      if (f === "*** Move to:" || (f && f.startsWith("*** Move to: "))) {
+        const to = f.slice(13).trim();
+        if (!to) return null;
+        paths.push(to);
+        r++;
+      }
+      const next = updateHunksEnd(lines, r, end);
+      if (next === null) return null;
+      paths.push(u.slice(17).trim());
+      i = next;
+      continue;
+    }
+    return null; // a line OpenCode 2.7 doesn't take
+  }
+  return paths.length && paths.every(Boolean) ? paths : null;
+}
 
 /** OpenCode 2's tools that write files, and the files each call would write (its input names a file `path`). */
 const V2_FILE_TOOLS = {
   edit: pathArg,
   write: pathArg,
-  patch: (args) => patchPaths(args && args.patchText),
+  patch: (args) => patchPathsV2(args && args.patchText),
 };
+
+/** OpenCode 2's tools that read files, and the path each reads (absent: the session's folder). */
+const V2_READ_TOOLS = new Set(["read", "grep", "glob"]);
 
 /** The app's tool servers by name: OpenCode 2's form (mcp.servers), or 1.19's. */
 const appServers = (app) => {
@@ -320,7 +471,50 @@ async function runHook(id) {
  * on). */
 const TURN_ENDS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 
+/** The app's own word for each permission OpenCode 2 decides (the last rule that matches wins, as in OpenCode): its
+ * `permission` map (bash is OpenCode 2's shell) and its `permissions` rules. Null where the app says nothing. */
+function appRule(app, action) {
+  let effect = null;
+  const map = app && isObject(app.permission) ? app.permission : {};
+  for (const [key, v] of Object.entries(map)) {
+    if (typeof v === "string" && (key === action || (key === "bash" && action === "shell") || globMatch(key, action))) effect = v;
+  }
+  for (const r of Array.isArray(app && app.permissions) ? app.permissions : []) {
+    if (isObject(r) && typeof r.action === "string" && typeof r.effect === "string" && globMatch(r.action, action)) effect = r.effect;
+  }
+  return effect;
+}
+const globMatch = (pattern, s) => new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")}$`, "s").test(s);
+
+/** Tells the app the plugin has started, with its fence in place (the terminal view: the app stops an OpenCode whose
+ * plugin never does). */
+function reportReady() {
+  const socketPath = process.env.AUDIAL_APP_SOCKET;
+  if (!socketPath) return;
+  const launch = encodeURIComponent(process.env.AUDIAL_LAUNCH_ID || "");
+  const req = http.request({ socketPath, path: `/hook/opencode/plugin-ready?launch=${launch}`, method: "POST",
+    headers: { "content-type": "application/json", "content-length": 2 } }, (res) => res.resume());
+  req.setTimeout(ASK_TIMEOUT_MS, () => req.destroy());
+  req.on("error", () => {});
+  req.end("{}");
+}
+
+/** OpenCode 2 runs this as it loads the plugin. If any part of the fence can't be put in place (a newer OpenCode that
+ * changed what plugins get, say), every tool is refused where that still can be, and the error goes back to OpenCode,
+ * which then lists the plugin as failed (the chat view checks it before the first message; the terminal view's app
+ * waits for reportReady). */
 async function setup(ctx) {
+  try {
+    return await fence(ctx);
+  } catch (e) {
+    try {
+      await ctx.tool.hook("execute.before", async () => { throw new Error(NOT_LOADED_MESSAGE); });
+    } catch { /* not even that: OpenCode lists the plugin as failed */ }
+    throw e;
+  }
+}
+
+async function fence(ctx) {
   const app = appConfig();
   const servers = Object.keys(appServers(app));
   const directory = ctx && ctx.location && ctx.location.directory;
@@ -346,6 +540,15 @@ async function setup(ctx) {
     if (tool === "shell") {
       // The shell is checked again (and forced) as the command starts (create.before).
       if (!fenceScriptOk(app) || !args || typeof args.command !== "string") throw new Error(COMMAND_FENCE_MESSAGE);
+      // In the background (or kept running), a command goes on past the end of the turn.
+      const off = (v) => v === undefined || v === false;
+      if (!off(args.background) || !off(args.persistent)) throw new Error(BACKGROUND_MESSAGE);
+      // One still running when OpenCode stops waiting for it moves to the background too: it waits the longest it can.
+      args.timeout = SHELL_WAIT_MS;
+      return;
+    }
+    if (V2_READ_TOOLS.has(tool)) {
+      if (!readAllowed(args ? args.path : null, directory)) throw new Error(READ_OFF_MESSAGE);
       return;
     }
     const read = Object.prototype.hasOwnProperty.call(V2_FILE_TOOLS, tool) ? V2_FILE_TOOLS[tool] : null;
@@ -368,6 +571,16 @@ async function setup(ctx) {
     }
   });
 
+  // "Always allow" in OpenCode 2's own terminal app saves a rule for good (in its database, for the folder), which would
+  // then skip cards in later runs and in the chat view (where Audial's jobs are decided on their card). Whatever a
+  // saved rule says, the app's own word stands: what it asks about is asked, what it refuses is refused.
+  await ctx.permission.hook("evaluate", (e) => {
+    if (!e || typeof e.action !== "string") return;
+    const want = appRule(app, e.action);
+    if (want === "deny") e.effect = "deny";
+    else if (want === "ask" && e.effect === "allow") e.effect = "ask";
+  });
+
   // Only Assist's tool servers, as the app wrote them (none without the app's config).
   await ctx.mcp.transform((ed) => {
     const mine = appServers(app);
@@ -387,7 +600,8 @@ async function setup(ctx) {
     }
   });
 
-  // The terminal view: the end of each turn of the user's own session (not a sub-agent's) goes to the app.
+  // The terminal view: the app hears the plugin has started, then the end of each turn of the user's own session (not
+  // a sub-agent's).
   if (!process.env.AUDIAL_HOOK || !process.env.AUDIAL_APP_SOCKET || !ctx.event) return undefined;
   const ac = new AbortController();
   const children = new Set();
@@ -400,9 +614,10 @@ async function setup(ctx) {
       return false; // can't tell: report it
     }
   };
+  const events = ctx.event.subscribe({ signal: ac.signal });
   void (async () => {
     try {
-      for await (const ev of ctx.event.subscribe({ signal: ac.signal })) {
+      for await (const ev of events) {
         const data = ev && ev.data;
         if (!data || typeof data.sessionID !== "string") continue;
         if (ev.type === "session.created" && data.parentID) { children.add(data.sessionID); continue; }
@@ -412,6 +627,7 @@ async function setup(ctx) {
       }
     } catch { /* the stream ended: OpenCode is closing */ }
   })();
+  reportReady();
   return () => ac.abort();
 }
 

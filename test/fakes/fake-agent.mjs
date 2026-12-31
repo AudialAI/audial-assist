@@ -1,6 +1,7 @@
 // A stand-in for claude / codex / opencode in the app's terminal: answers the status commands the app runs, and
 // otherwise records how it was started and what was typed, and echoes input.
 import fs from "node:fs";
+import http from "node:http";
 
 const [name, ...args] = process.argv.slice(2);
 const log = process.env.FAKE_AGENT_LOG;
@@ -33,6 +34,14 @@ if (structured) {
   const { run } = await import(`./fake-chat-${name}${name === "opencode" && oc2 ? "2" : ""}.mjs`);
   await run(args);
 } else {
+  // OpenCode 2's terminal app: Assist's plugin tells the app it started (FAKE_NO_PLUGIN: it didn't).
+  if (name === "opencode" && oc2 && !process.env.FAKE_NO_PLUGIN && process.env.AUDIAL_APP_SOCKET) {
+    const req = http.request({ socketPath: process.env.AUDIAL_APP_SOCKET, method: "POST",
+      path: `/hook/opencode/plugin-ready?launch=${encodeURIComponent(process.env.AUDIAL_LAUNCH_ID || "")}`,
+      headers: { "content-type": "application/json", "content-length": 2 } }, (res) => res.resume());
+    req.on("error", () => {});
+    req.end("{}");
+  }
   out(`fake ${name} ready\r\n> `);
   if (process.stdin.isTTY) process.stdin.setRawMode(true);
   process.stdin.on("data", (d) => {

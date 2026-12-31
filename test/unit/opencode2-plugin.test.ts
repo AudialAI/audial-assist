@@ -15,6 +15,9 @@ afterEach(clearEnv);
 
 const TOOL_OFF = "That tool is off in Assist";
 const SHADOWED = "a tool in your own OpenCode setup has the same name";
+const BACKGROUND = "Assist runs commands only in the foreground";
+const NOT_LOADED = "Assist's OpenCode plugin didn't start";
+const READ_OFF = "Assist can't read that";
 
 /** OpenCode 2.7's tool list as a plugin sees it (built-ins, then Assist's servers' tools with their server). */
 const mcpTool = (server: string, tool: string) => ({ id: `${server}_${tool}`, options: { namespace: server, codemode: true } });
@@ -49,7 +52,7 @@ function fencedSetup(work: string) {
 }
 
 /** OpenCode 2's plugin context, recording what the plugin registers; `emit` sends it an event. */
-function fakeCtx(directory: string, opts: { list?: () => unknown; parents?: Record<string, string> } = {}) {
+function fakeCtx(directory: string, opts: { list?: () => unknown; parents?: Record<string, string>; broken?: string } = {}) {
   const hooks: Record<string, (e: any) => unknown> = {};
   const transforms: Record<string, (ed: any) => void> = {};
   const queue: any[] = [];
@@ -61,6 +64,7 @@ function fakeCtx(directory: string, opts: { list?: () => unknown; parents?: Reco
       transform: async (f: any) => { transforms.tool = f; } },
     shell: { hook: async (n: string, f: any) => { hooks[`shell.${n}`] = f; } },
     mcp: { transform: async (f: any) => { transforms.mcp = f; } },
+    permission: { hook: async (n: string, f: any) => { hooks[`permission.${n}`] = f; } },
     session: { get: async ({ sessionID }: { sessionID: string }) => ({ id: sessionID, parentID: opts.parents?.[sessionID] }) },
     event: {
       subscribe: ({ signal }: { signal: AbortSignal }) => ({
@@ -73,6 +77,7 @@ function fakeCtx(directory: string, opts: { list?: () => unknown; parents?: Reco
       }),
     },
   };
+  if (opts.broken) (ctx as any)[opts.broken] = {}; // a newer OpenCode, say, that reshaped it
   return { ctx, hooks, transforms, emit };
 }
 
@@ -82,8 +87,10 @@ async function setup(env: Record<string, string>, directory = tmpdir(), opts: Pa
   const mod = await import(pathToFileURL(path.join(resourcesDir(), "opencode-plugin.js")).href + `?t=${Math.random()}`);
   expect(mod.default.id).toBe("audial.assist");
   const f = fakeCtx(directory, opts);
-  const cleanup = await mod.default.setup(f.ctx);
-  return { ...f, cleanup };
+  let failed: unknown = null;
+  const cleanup = await Promise.resolve(mod.default.setup(f.ctx)).catch((e: unknown) => { failed = e; });
+  if (failed && !opts.broken) throw failed;
+  return { ...f, cleanup, failed };
 }
 
 /** A call as OpenCode 2 hands it to execute.before. */
@@ -95,11 +102,13 @@ const call = (tool: unknown, input: Record<string, unknown> = {}) => {
 test("only OpenCode 2's own tools Assist allows, and Assist's servers' tools, run", async () => {
   const p = await setup({ OPENCODE_CONFIG: appConfig(tmpdir()) });
   const before = (c: unknown) => p.hooks["tool.execute.before"](c);
-  for (const tool of ["read", "glob", "grep", "skill", "subagent", "websearch", "question", "opencode_models", "opencode_list_mcp_resources",
+  for (const tool of ["read", "glob", "grep", "skill", "websearch", "question", "opencode_models", "opencode_list_mcp_resources",
     "audial-live_get_set", "audial_stem_split"]) {
     await expect(before(call(tool)), tool).resolves.toBeUndefined();
   }
-  for (const tool of ["automation_create", "automation_list", "opencode_session_create", "opencode_session_prompt", "opencode_worktree_create",
+  // subagent: OpenCode 2's sub-agents always run in the background, past the end of the turn (out of reach of Stop,
+  // and of History).
+  for (const tool of ["subagent", "automation_create", "automation_list", "opencode_session_create", "opencode_session_prompt", "opencode_worktree_create",
     "execute", "classify", "handoff", "user_tool", "", undefined, 42]) {
     await expect(before(call(tool)), String(tool)).rejects.toThrow(TOOL_OFF);
   }
@@ -144,7 +153,7 @@ test("only Assist's tool servers, as the app wrote them; the model is offered on
   const gone: string[] = [];
   p.transforms.tool({ list: () => LIST, remove: (id: string) => gone.push(id) });
   expect(gone.sort()).toEqual(["automation_create", "automation_list", "classify", "handoff", "opencode_session_create", "opencode_session_prompt",
-    "opencode_worktree_create"]);
+    "opencode_worktree_create", "subagent"]);
 });
 
 test("commands run in the fence: OpenCode 2's shell is forced to the fence's script, and gets no server password", async () => {
@@ -156,6 +165,17 @@ test("commands run in the fence: OpenCode 2's shell is forced to the fence's scr
   await p.hooks["shell.create.before"](e);
   expect(e).toEqual({ command: "echo hi", cwd: work, shell: f.shell, env: { KEEP: "1", OPENCODE_SERVER_PASSWORD: "", OPENCODE_PASSWORD: "" } });
   await expect(p.hooks["tool.execute.before"](call("shell", {}))).rejects.toThrow(COMMAND_FENCE_MESSAGE); // a command it can't read
+  // In the background a command outlives the turn: what it changes after that can't be undone, and Stop can't reach it.
+  for (const input of [{ background: true }, { persistent: true }, { background: "yes" }, { persistent: 1 }, { background: false, persistent: true }]) {
+    await expect(p.hooks["tool.execute.before"](call("shell", { command: "sleep 5", ...input })), JSON.stringify(input)).rejects.toThrow(BACKGROUND);
+  }
+  await expect(p.hooks["tool.execute.before"](call("shell", { command: "echo hi", background: false, persistent: false }))).resolves.toBeUndefined();
+  // A command still running when OpenCode stops waiting for it moves to the background too: it waits the longest it can.
+  for (const input of [{ command: "make" }, { command: "make", timeout: 5000 }, { command: "make", timeout: 3_600_000 }]) {
+    const c = call("shell", input);
+    await p.hooks["tool.execute.before"](c);
+    expect(c.input.timeout).toBe(600_000);
+  }
 });
 
 test("no fence, another script, or no shell in the app's config: no command runs", async () => {
@@ -181,6 +201,7 @@ describe("file edits ask the app", () => {
   let work: string;
   let out: string;
   const seen: any[] = [];
+  const readies: (string | null)[] = [];
   beforeAll(async () => {
     const base = tmpdir("afl oc2 edits ");
     work = path.join(base, "work");
@@ -191,6 +212,7 @@ describe("file edits ask the app", () => {
     hub = await startHub(sock, {
       onLog: () => {},
       onHook: (_agent, event, payload, launch) => {
+        if (event === "plugin-ready") { readies.push(launch); return ""; }
         seen.push(payload);
         return event === "pre-edit" ? pluginEditReply(payload, editRoots(launch, { launchId: "L1", dir: work })) : "";
       },
@@ -209,9 +231,64 @@ describe("file edits ask the app", () => {
     await expect(before("write", { filePath: path.join(work, "x.txt"), content: "x" })).rejects.toThrow(FENCE_MESSAGE); // 1.19's key: no path
     await expect(before("write", { path: path.join(work, "x.txt"), content: "x" })).resolves.toBeUndefined();
     await expect(before("edit", { path: "notes.md", oldString: "a", newString: "b" })).resolves.toBeUndefined();
-    await expect(before("patch", patch("*** Add File: a.txt", "+hi", "*** Update File: b.txt", "*** Move to: sub/c.txt"))).resolves.toBeUndefined();
-    expect(seen.at(-1)).toEqual({ tool: "patch", cwd: work, paths: ["a.txt", "b.txt", "sub/c.txt"] });
+    await expect(before("patch", patch("*** Add File: a.txt", "+hi", "*** Update File: b.txt", "*** Move to: sub/c.txt", "@@", "-a", "+b"))).resolves.toBeUndefined();
+    expect(seen.at(-1)).toEqual({ tool: "patch", cwd: work, paths: ["a.txt", "sub/c.txt", "b.txt"] });
     expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  test("a patch is read as OpenCode 2 reads it (lines trimmed, CRLF, a heredoc around it); one it can't read is refused", async () => {
+    const p = await edits();
+    const before = (text: string) => p.hooks["tool.execute.before"](call("patch", { patchText: text }));
+    const evil = path.join(out, "evil.txt");
+    const sneaky = [
+      ["*** Begin Patch", "*** Add File: a.txt", "+x", `  *** Add File: ${evil}`, "+PWNED", "*** End Patch"], // indented
+      ["*** Begin Patch", "*** Add File: a.txt", "+x", `\t*** Update File: ${evil}`, "@@", "-a", "+b", "*** End Patch"], // a tab
+      ["*** Begin Patch", "*** Add File: a.txt", "+x", `\u00a0*** Delete File: ${evil}`, "*** End Patch"], // NBSP
+      [" *** Begin Patch", "*** Add File: a.txt", "+x", `*** Add File: ${evil}  `, "+y", "  *** End Patch  "],
+    ];
+    for (const lines of sneaky) {
+      await expect(before(lines.join("\n")), JSON.stringify(lines)).rejects.toThrow(FENCE_MESSAGE);
+      await expect(before(lines.join("\r\n")), "CRLF " + JSON.stringify(lines)).rejects.toThrow(FENCE_MESSAGE);
+      await expect(before(["cat <<'EOF'", ...lines, "EOF"].join("\n")), "heredoc " + JSON.stringify(lines)).rejects.toThrow(FENCE_MESSAGE);
+    }
+    // What OpenCode would refuse (or this can't tell) is refused before it gets there.
+    for (const lines of [
+      ["*** Add File: a.txt", "+x"], // no markers
+      ["*** Begin Patch", "*** Add File: a.txt", "+x"],
+      ["*** Begin Patch", "*** End Patch"], // names nothing
+      ["*** Begin Patch", "*** Add File: a.txt", "x", "*** End Patch"], // a body line without +
+      ["*** Begin Patch", "*** Copy File: a.txt", "*** End Patch"], // a header it doesn't know
+      ["*** Begin Patch", "*** Delete File: a.txt", "junk", "*** End Patch"],
+      ["*** Begin Patch", "*** Update File: a.txt", "*** End Patch"], // an empty update
+      ["*** Begin Patch", "*** Update File: a.txt", "*** Move to:", "@@", "-a", "+b", "*** End Patch"],
+    ]) {
+      await expect(before(lines.join("\n")), JSON.stringify(lines)).rejects.toThrow(FENCE_MESSAGE);
+    }
+    // Read right, inside the work folder: every file, as OpenCode 2 would write it.
+    await expect(before(["cat <<'EOF'", "*** Begin Patch", "  *** Add File: a.txt", "+x", "\t*** Delete File: d.txt",
+      "*** Update File: b.txt", "*** Move to: sub/c.txt", "@@ ctx", " keep", "-old", "+new", "  *** not a header: a context line", "*** End of File",
+      "*** End Patch", "EOF"].join("\r\n"))).resolves.toBeUndefined();
+    expect(seen.at(-1)).toEqual({ tool: "patch", cwd: work, paths: ["a.txt", "d.txt", "sub/c.txt", "b.txt"] });
+    expect(fs.readdirSync(out)).toEqual([]);
+  });
+
+  test.skipIf(WIN)("a file reached through a link in the work folder is judged where it really is", async () => {
+    const p = await edits();
+    fs.symlinkSync(out, path.join(work, "docs"));
+    try {
+      const before = (tool: string, input: Record<string, unknown>) => p.hooks["tool.execute.before"](call(tool, input));
+      await expect(before("write", { path: "docs/evil.txt", content: "x" })).rejects.toThrow(FENCE_MESSAGE);
+      await expect(before("patch", patch("*** Add File: docs/evil.txt", "+x"))).rejects.toThrow(FENCE_MESSAGE);
+    } finally {
+      fs.rmSync(path.join(work, "docs"));
+    }
+  });
+
+  test("the terminal view: the plugin tells the app it has started, once its fence is in place", async () => {
+    const dir = tmpdir();
+    await edits({ AUDIAL_HOOK: logHook(dir, path.join(dir, "calls")) });
+    await until(() => readies.length > 0);
+    expect(readies).toEqual(["L1"]);
   });
 
   test("with no app to ask, nothing is changed", async () => {
@@ -258,4 +335,74 @@ test("the terminal view: each turn end of the user's session goes to the app; su
 test("the chat view (no hook in its environment) listens to nothing", async () => {
   const p = await setup({ AUDIAL_APP_SOCKET: "/tmp/x.sock", OPENCODE_CONFIG: appConfig(tmpdir()) });
   expect(p.cleanup).toBeUndefined();
+});
+
+describe("reads", () => {
+  test.skipIf(WIN)("a read, search or file list through a link is judged where it really is: never Live's session folder, nor out of the work folder by a link in it", async () => {
+    const base = tmpdir("afl oc2 reads ");
+    const work = path.join(base, "work");
+    const live = path.join(base, "home", ".audial", "live");
+    const out = path.join(base, "elsewhere");
+    for (const d of [work, live, out]) fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(live, "session.json"), "TOKEN");
+    fs.writeFileSync(path.join(out, "notes.txt"), "x");
+    fs.writeFileSync(path.join(work, "mine.txt"), "x");
+    fs.symlinkSync(path.join(live, "session.json"), path.join(work, "tok"));
+    fs.symlinkSync(live, path.join(work, "livedir"));
+    fs.symlinkSync(out, path.join(work, "docs"));
+    const p = await setup({ OPENCODE_CONFIG: appConfig(tmpdir()), AUDIAL_NO_READ: live }, work);
+    const before = (tool: string, input: Record<string, unknown>) => p.hooks["tool.execute.before"](call(tool, input));
+    for (const [tool, input] of [
+      ["read", { path: "tok" }], ["read", { path: path.join(work, "tok") }], ["read", { path: "livedir/session.json" }],
+      ["read", { path: path.join(live, "session.json") }], ["read", { path: live }], ["grep", { pattern: "T", path: "livedir" }],
+      ["glob", { pattern: "*", path: "livedir" }], ["read", { path: "docs/notes.txt" }], ["grep", { pattern: "x", path: "docs" }],
+      ["read", { path: 42 }], ["read", { path: "livedir/../live/session.json" }],
+    ] as const) {
+      await expect(before(tool, input as Record<string, unknown>), `${tool} ${JSON.stringify(input)}`).rejects.toThrow(READ_OFF);
+    }
+    for (const [tool, input] of [
+      ["read", { path: "mine.txt" }], ["read", { path: path.join(work, "mine.txt") }], ["read", { path: "new/not-yet.txt" }],
+      ["grep", { pattern: "x" }], ["glob", { pattern: "**/*.txt" }], ["read", { path: path.join(out, "notes.txt") }], // OpenCode's own rule decides
+    ] as const) {
+      await expect(before(tool, input as Record<string, unknown>), `${tool} ${JSON.stringify(input)}`).resolves.toBeUndefined();
+    }
+  });
+});
+
+test("Allow always lasts only this run: a rule OpenCode saved earlier can't skip a card the app asks for, nor a refusal", async () => {
+  const p = await setup({ OPENCODE_CONFIG: appConfig(tmpdir(), { permission: { bash: "ask", external_directory: "deny", audial_stem_split: "ask", "audial-live_get_set": "allow" },
+    permissions: [{ action: "execute", resource: "*", effect: "deny" }, { action: "automation_*", resource: "*", effect: "deny" }] }) });
+  const evaluate = p.hooks["permission.evaluate"];
+  const ev = (action: string, effect: string) => { const e = { action, effect, resources: ["*"], sessionID: "ses_1" }; return Promise.resolve(evaluate(e)).then(() => e.effect); };
+  expect(await ev("shell", "allow")).toBe("ask"); // bash, as 1.19 named it
+  expect(await ev("bash", "allow")).toBe("ask");
+  expect(await ev("audial_stem_split", "allow")).toBe("ask");
+  expect(await ev("external_directory", "allow")).toBe("deny");
+  expect(await ev("external_directory", "ask")).toBe("deny");
+  expect(await ev("execute", "allow")).toBe("deny");
+  expect(await ev("automation_create", "ask")).toBe("deny");
+  expect(await ev("shell", "deny")).toBe("deny");
+  expect(await ev("audial-live_get_set", "allow")).toBe("allow");
+  expect(await ev("read", "allow")).toBe("allow"); // not the app's to say
+  expect(await ev("shell", "ask")).toBe("ask");
+});
+
+test("if the plugin can't put its fence in place (a newer OpenCode, say), it says so, refuses every tool it still can, and doesn't report it started", async () => {
+  const base = tmpdir("afl oc2 broken ");
+  const sock = hubTestAddress(base);
+  const heard: string[] = [];
+  const hub = await startHub(sock, { onLog: () => {}, onHook: (_a, event) => { heard.push(event); return ""; } });
+  try {
+    for (const broken of ["shell", "mcp", "permission", "tool"]) {
+      const dir = tmpdir();
+      const p = await setup({ OPENCODE_CONFIG: appConfig(tmpdir()), AUDIAL_HOOK: logHook(dir, path.join(dir, "calls")), AUDIAL_APP_SOCKET: sock,
+        AUDIAL_LAUNCH_ID: "L1" }, tmpdir(), { broken });
+      expect(p.failed, broken).toBeInstanceOf(Error); // OpenCode lists the plugin as failed
+      if (broken !== "tool") await expect(p.hooks["tool.execute.before"](call("read")), broken).rejects.toThrow(NOT_LOADED);
+    }
+    await new Promise((r) => setTimeout(r, 300));
+    expect(heard).toEqual([]);
+  } finally {
+    await hub.close();
+  }
 });

@@ -10,6 +10,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { toolLabel, type ChatDecision, type ChatEvent, type ChatInput, type ChatModel } from "../../shared/chat";
 import type { LaunchSpec, Speed } from "../../shared/types";
+import { SERVER_NAMES } from "../agents/permissions";
 import { ResumeFailedError, type ChatAdapter, type ToolServer } from "./adapter";
 import { CANT_ASK, LISTENING, PID_FILE, RECONNECT_MS, removePidFile, sleep, splitModel, START_TIMEOUT_MS, stopStale, VARIANT_ORDER } from "./opencode";
 import { readSse } from "./sse";
@@ -19,6 +20,11 @@ import { clip, imageMime, onLines, spawnAgent, stopChild } from "./util";
 const TOOLS_WAIT_MS = 70_000;
 const TOOLS_POLL_MS = 500;
 const DEFAULT_MODEL_WAIT_MS = 3000;
+const PLUGIN_POLL_MS = 200;
+/** Assist's plugin (the fence) is Assist's own OpenCode plugin id (resources/opencode-plugin.js). */
+const PLUGIN_ID = "audial.assist";
+export const PLUGIN_NOT_STARTED = "Assist's OpenCode plugin didn't start, so nothing was sent: without it Assist can't make sure every "
+  + "change can be undone. Install OpenCode 2.7.0, then restart the assistant.";
 const TURN_ENDS = new Set(["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"]);
 
 /** Does an "Allow always" pattern (OpenCode's own `save` form: `*` any text, a trailing ` *` also nothing) cover this? */
@@ -65,6 +71,9 @@ export class OpenCode2Chat extends EventEmitter implements ChatAdapter {
   private refused = new Set<string>();
   private speed: Speed = "thorough";
   private modelList: Promise<any[]> | null = null;
+  /** Whether Assist's plugin started in this folder (it is the fence: no message goes without it). */
+  private pluginOk: Promise<boolean> = Promise.resolve(false);
+  private pluginWaitMs = 20_000;
 
   async start(spec: LaunchSpec, baseEnv: Record<string, string>): Promise<void> {
     this.cwd = spec.cwd;
@@ -122,6 +131,7 @@ export class OpenCode2Chat extends EventEmitter implements ChatAdapter {
     this.emit("chat-id", id);
     // Starts the folder's plugin and tool servers.
     void this.watchTools();
+    this.pluginOk = this.checkPlugin(spec);
     this.model = kept?.model ?? await this.defaultModel();
     // The session keeps its variant: Fast's, or none for Thorough.
     if (this.model && (this.speed === "fast" || (kept?.variant && kept.variant !== "default"))) await this.selectModel(this.model).catch(() => {});
@@ -129,6 +139,33 @@ export class OpenCode2Chat extends EventEmitter implements ChatAdapter {
   }
 
   /** The saved session, and the model (and variant) it last used. */
+  /**
+   * Did Assist's plugin start, from the file the app wrote? OpenCode 2 lists each plugin with its state (GET
+   * /api/plugin): none until the folder has started, then pending, then active or failed. A plugin that failed is left
+   * out of everything it would have done, the fence included, while OpenCode runs on: no message is sent then.
+   */
+  private async checkPlugin(spec: LaunchSpec): Promise<boolean> {
+    const dir = spec.env.OPENCODE_CONFIG_DIR;
+    if (!dir) return false;
+    const want = realLocation(path.join(dir, "plugins", "audial.js"));
+    const until = Date.now() + this.pluginWaitMs;
+    for (;;) {
+      try {
+        const list = (await (await this.call("GET", "/api/plugin", undefined, undefined, true)).json())?.data;
+        const ours = Array.isArray(list) ? list.filter((p: any) => p?.id === PLUGIN_ID) : [];
+        const status = ours.length === 1 ? ours[0]?.state?.status : null;
+        if (ours.length > 1) return false;
+        if (status === "active") {
+          const file = ours[0]?.source?.path;
+          return typeof file === "string" && realLocation(file) === want;
+        }
+        if (status && status !== "pending") return false; // failed, or gone
+      } catch { /* asked again */ }
+      if (Date.now() > until || this.killed || this.exited) return false;
+      await sleep(PLUGIN_POLL_MS);
+    }
+  }
+
   private async resume(id: string): Promise<{ model: string | null; variant: string | null }> {
     const res = await this.call("GET", `/api/session/${encodeURIComponent(id)}`);
     if (res.status === 404) throw new ResumeFailedError("OpenCode no longer has that chat");
@@ -242,7 +279,7 @@ export class OpenCode2Chat extends EventEmitter implements ChatAdapter {
       : input && typeof input === "object" && Object.keys(input).length ? clip(JSON.stringify(input), 200)
       : resources.filter((r) => r !== "*").join(", ");
     const toolId = typeof p.source?.id === "string" ? p.source.id : undefined;
-    this.emitEvent({ type: "permission", id: p.id, title: "Allow: " + toolTitle(action), detail, canAlways: true, tool: action,
+    this.emitEvent({ type: "permission", id: p.id, title: "Allow: " + toolTitle(action), detail, canAlways: !isAudialTool(action), tool: action,
       ...(toolId ? { toolId } : {}) });
   }
 
@@ -419,6 +456,7 @@ export class OpenCode2Chat extends EventEmitter implements ChatAdapter {
     this.posted = false;
     this.abortAfterPost = false;
     try {
+      if (!(await this.pluginOk)) throw new Error(PLUGIN_NOT_STARTED);
       let text = input.text;
       const files: { uri: string; name: string }[] = [];
       if (input.images.length) {
@@ -505,7 +543,8 @@ export class OpenCode2Chat extends EventEmitter implements ChatAdapter {
       this.sendHeld(p.session);
       return;
     }
-    if (decision === "always") this.always.push({ action: p.action, patterns: p.save.length ? p.save : p.resources });
+    // Never one of Audial's: the app decides each of those on its card (main/audial/gate.ts), by the user's plan then.
+    if (decision === "always" && !isAudialTool(p.action)) this.always.push({ action: p.action, patterns: p.save.length ? p.save : p.resources });
     this.reply(permissionId, "once");
   }
 
@@ -593,4 +632,16 @@ function contentText(content: unknown): string | undefined {
   if (!Array.isArray(content)) return undefined;
   const text = content.filter((c) => c?.type === "text" && typeof c.text === "string").map((c) => c.text).join("\n");
   return text || undefined;
+}
+
+/** A tool of Audial's own server (OpenCode names them audial_<tool>; Live's are audial-live_<tool>). */
+const isAudialTool = (action: string) => action.startsWith(`${SERVER_NAMES.audial}_`);
+
+/** A path with its links resolved (as it is, when it can't be). */
+function realLocation(p: string): string {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
 }

@@ -104,26 +104,32 @@ test("each agent signs in with its own sign-in command; Codex's opens no session
   expect(signInArgs("claude")).toEqual([]); // Claude Code signs in at the start of its own session
 });
 
-test("OpenCode 2.7 is supported; other OpenCode 2 versions (and later majors) are marked unsupported; 1.19 is not", async () => {
+test("only OpenCode 2.7.x is supported; other OpenCode 2 versions, later majors and 0.0.0 builds are marked unsupported, and aren't run to check sign-in; 1.19 is not", async () => {
   const bin = tmpdir();
   const log = path.join(tmpdir(), "args");
   script(bin, "opencode", `echo "$@" >> "${log}"; case "$1" in --version) echo "opencode v$FAKE_V";; auth) echo '[{"id":"anthropic","name":"Anthropic","connections":[{"type":"credential","id":"cred_1","label":"API key","method":"key"}]}]';; providers) echo "1 credentials";; esac`);
-  const find = async (v: string) => (await detectAgents({ PATH: pathOf(bin), HOME: tmpdir(), FAKE_V: v })).find((a) => a.id === "opencode");
-  expect(await find("2.6.7")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.6.7", signedIn: true, unsupported: true });
+  const find = async (v: string) => {
+    fs.rmSync(log, { force: true });
+    return (await detectAgents({ PATH: pathOf(bin), HOME: tmpdir(), FAKE_V: v })).find((a) => a.id === "opencode");
+  };
+  const ran = () => fs.readFileSync(log, "utf8").trim().split("\n");
+  expect(await find("2.6.7")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.6.7", signedIn: null, unsupported: true });
+  expect(ran()).toEqual(["--version"]); // its sign-in command may not take --standalone
+  for (const v of ["2.8.0", "2.10.1", "3.0.1", "0.0.0-beta"]) {
+    expect(await find(v)).toMatchObject({ version: v, signedIn: null, unsupported: true });
+    expect(ran()).toEqual(["--version"]);
+  }
   expect(await find("2.7.0")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.7.0", signedIn: true });
-  expect(await find("3.0.1")).toMatchObject({ version: "3.0.1", unsupported: true });
   // OpenCode 2 is asked with its own command, on its own (never its shared background service).
-  expect(fs.readFileSync(log, "utf8")).toContain("auth list --standalone --format json");
+  expect(ran()).toContain("auth list --standalone --format json");
   expect(opencodeSupport("1.19.6")).toBe("v1");
   expect(opencodeSupport("1.2.0")).toBe("v1");
   expect(opencodeSupport(null)).toBe("v1");
   expect(opencodeSupport("2.7.0")).toBe("v2");
   expect(opencodeSupport("2.7.12")).toBe("v2");
-  expect(opencodeSupport("2.10.0")).toBe("v2");
-  expect(opencodeSupport("2.6.7")).toBe("update");
-  expect(opencodeSupport("2.0.0")).toBe("update");
-  expect(opencodeSupport("3.0.0")).toBe("update");
-  expect(opencodeSupport("10.1.0")).toBe("update");
+  for (const v of ["2.8.0", "2.10.0", "2.6.7", "2.0.0", "3.0.0", "3.7.0", "10.1.0", "0.0.0-beta", "0.0.0-beta-202612311200", "0.0.0"]) {
+    expect(opencodeSupport(v), v).toBe("update");
+  }
 });
 
 test("OpenCode 2 with no sign-ins isn't 'signed out': its free models need none", async () => {

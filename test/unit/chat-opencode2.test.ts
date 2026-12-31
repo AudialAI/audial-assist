@@ -23,7 +23,8 @@ function setup(extra: Record<string, string> = {}) {
   fs.mkdirSync(cwd);
   const spec: LaunchSpec = {
     file: process.execPath, args: [AGENT, "opencode", "serve", "--hostname", "127.0.0.1", "--port", "0"], cwd, files: [],
-    env: { FAKE_AGENT_LOG: logFile, FAKE_OPENCODE_VERSION: "2.7.0", OPENCODE_CONFIG: path.join(cfg, "opencode.json"), ...extra },
+    env: { FAKE_AGENT_LOG: logFile, FAKE_OPENCODE_VERSION: "2.7.0", OPENCODE_CONFIG: path.join(cfg, "opencode.json"),
+      OPENCODE_CONFIG_DIR: path.join(cfg, "opencode-chat"), ...extra },
     chat: { resumeId: null, title: "Set 1" },
   };
   return { spec, logFile, cwd, cfg };
@@ -76,6 +77,31 @@ describe("OpenCode 2 chat adapter", () => {
     expect(events).toContainEqual({ type: "text", id: "t:msg_a0001:1", text: "Hi from fake opencode 2" });
     expect(ended(events)).toEqual([{ type: "turn-end", stopped: false }]);
     // A message waits for a reply in progress rather than cutting into it; the session's own model applies.
+    expect(jsonLines(logFile, ".prompts")).toEqual([{ text: "hello", delivery: "queue" }]);
+  });
+
+  it("no message goes to an OpenCode whose Assist plugin didn't start (it is the fence): the user is told why", async () => {
+    for (const [plugin, also] of [["failed", {}], ["missing", {}], ["elsewhere", {}], ["twice", {}], ["pending", {}],
+      ["active", { OPENCODE_CONFIG_DIR: "" }]] as const) {
+      const { spec, logFile } = setup({ FAKE_PLUGIN: plugin, ...also });
+      const { c, events } = make();
+      (c as any).pluginWaitMs = 1500; // how long a plugin that hasn't started is waited for
+      await c.start(spec, {});
+      c.send({ text: "hello", images: [] });
+      await until(() => ended(events).length === 1);
+      expect(events.find((e) => e.type === "error"), plugin).toEqual({ type: "error", text: expect.stringContaining("Assist's OpenCode plugin didn't start") });
+      expect(jsonLines(logFile, ".prompts"), plugin).toEqual([]);
+      await c.kill();
+    }
+  }, 30_000);
+
+  it("the plugin is waited for while the folder starts, then the message goes", async () => {
+    const { spec, logFile } = setup({ FAKE_PLUGIN: "pending-then-active" });
+    const { c, events } = make();
+    await c.start(spec, {});
+    c.send({ text: "hello", images: [] });
+    await until(() => ended(events).length === 1);
+    expect(events.filter((e) => e.type === "error")).toEqual([]);
     expect(jsonLines(logFile, ".prompts")).toEqual([{ text: "hello", delivery: "queue" }]);
   });
 
@@ -164,6 +190,20 @@ describe("OpenCode 2 chat adapter", () => {
     await until(() => ended(events).length === 1);
     expect(requests(logFile).filter((l) => l.startsWith("reply"))).toEqual(["reply per_1 reject message: The user clicked Deny."]);
     expect(events.filter((e) => e.type === "permission-done").map((e) => e.type === "permission-done" && e.status)).toEqual(["denied", "denied"]);
+  });
+
+  it("an Audial job is never allowed for good: every one comes to its card (the app decides each by the user's plan)", async () => {
+    const { spec } = setup();
+    const { c, events } = make();
+    await c.start(spec, {});
+    for (const n of [1, 2]) {
+      c.send({ text: "job", images: [] });
+      await until(() => events.filter((e) => e.type === "permission").length === n);
+      const card = events.filter((e) => e.type === "permission").at(-1) as any;
+      expect(card).toMatchObject({ tool: "audial_stem_split", canAlways: false });
+      c.answer(card.id, "always"); // as once
+      await until(() => ended(events).length === n);
+    }
   });
 
   it("Allow always lasts until the assistant restarts: later requests it covers are answered once, without a card", async () => {

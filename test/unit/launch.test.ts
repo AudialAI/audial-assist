@@ -14,6 +14,7 @@ import { appInstructions } from "../../src/main/workspace";
 import { fenceShellScript } from "../../src/main/agents/opencode";
 import { commandLine } from "../../src/main/agents/quote";
 import { seatbeltProfile } from "../../src/main/undo/fence";
+import { paths } from "../../src/main/paths";
 import { tmpdir, WIN } from "./helpers";
 
 const U = "11111111-2222-4333-8444-555555555555";
@@ -606,6 +607,8 @@ test("OpenCode 2.7: its own tool server form (no limit on a call's time), rules 
     { action: "automation_*", resource: "*", effect: "deny" },
     { action: "opencode_session_*", resource: "*", effect: "deny" },
     { action: "opencode_worktree_*", resource: "*", effect: "deny" },
+    // Its sub-agents always run in the background, past the end of the turn.
+    { action: "subagent", resource: "*", effect: "deny" },
   ]);
   expect(json(v2({ style: "chat" }), "opencode.json").permission.question).toBe("deny");
   expect(oc.permission.question).toBeUndefined();
@@ -616,6 +619,14 @@ test("OpenCode 2.7: its own tool server form (no limit on a call's time), rules 
     OPENCODE_CONFIG_DIR: path.join(cfg, "opencode"), OPENCODE_CONFIG_CONTENT: "{}" });
   expect(s.env.OPENCODE_PURE).toBeUndefined();
   expect(s.env.OPENCODE_ENABLE_QUESTION_TOOL).toBeUndefined();
+  // The terminal view: no plugin, no fence, so the app stops a terminal whose plugin doesn't say it started (the chat
+  // view checks OpenCode's plugin list itself); 1.19's plugin can't fail that way unseen (its config hook).
+  expect(s.readyWithinMs).toBe(15_000);
+  expect(v2({ style: "chat" }).readyWithinMs).toBeUndefined();
+  expect(mac(() => buildLaunch(ctx("opencode", { agentVersion: "1.19.6" }))).readyWithinMs).toBeUndefined();
+  // The chat view picks its adapter by the launch itself (not the version the app last saw).
+  expect(v2({ style: "chat" }).chat?.opencode2).toBe(true);
+  expect(mac(() => buildLaunch(ctx("opencode", { agentVersion: "1.19.6", style: "chat" }))).chat?.opencode2).toBeUndefined();
   // Off macOS commands are off, in OpenCode 2's words too (bash converts to its shell).
   expect(json(on("win32", () => buildLaunch(ctx("opencode", { agentVersion: "2.7.0" }))), "opencode.json").permission.bash).toBe("deny");
   // 1.19 as before.
@@ -638,6 +649,8 @@ test("both views load the plugin and deny external directories", () => {
       expect(oc.lsp).toBe(false);
       // The sandbox profile the plugin runs each command under: the work folder (and temp folders) writable.
       expect(s.env.AUDIAL_FENCE).toBe(path.join(cfg, "fence.sb"));
+      // What OpenCode's own read tools (outside the sandbox) mustn't read either: Live's session folder.
+      expect(s.env.AUDIAL_NO_READ).toBe(path.dirname(paths().liveSession));
       expect(file(s, "fence.sb").path).toBe(path.join(cfg, "fence.sb"));
       // ...and Live's session folder unreadable (its token would let a command drive Live).
       expect(file(s, "fence.sb").content).toBe(mac(() => seatbeltProfile([s.cwd], [path.join(home, ".audial", "live")])));

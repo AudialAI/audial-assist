@@ -243,6 +243,11 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
         const roots = editRoots(launch, ws && runner ? { launchId: runner.launchId, dir: ws.dir } : null);
         return agent === "opencode" ? pluginEditReply(payload, roots) : preEditReply(payload, roots);
       }
+      // OpenCode 2's plugin (the fence) has started: the terminal view runs on.
+      if (agent === "opencode" && event === "plugin-ready") {
+        runner?.pluginReady(launch);
+        return "";
+      }
       if (agent === "claude" && event === "prompt") {
         // A late hook from an agent the app already replaced takes nothing meant for the current one.
         if (!turns.isCurrentLaunch(launch)) return promptContext(live.state, null);
@@ -311,13 +316,13 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
     turns,
     agent: () => settings.agent,
     style: (agent) => viewFor(agent, settings.chatStyle),
-    chat: (agent, logFile, ws) => withTip(new ChatSession({
+    chat: (agent, logFile, ws, spec) => withTip(new ChatSession({
       agent, logFile, context: chatContextFor(agent, live, turns, mirror), steps: stepsFor(ws, agent), results: audialRuns(ws),
       // A message read mid-reply gets only the [Live] line (Claude Code's from its prompt hook).
       steerContext: agent === "claude" ? undefined : () => liveContextText(live.state),
-      // OpenCode by the version its launch just found (makeLaunch runs first).
+      // OpenCode by the version its launch was made for.
       adapter: agent === "claude" ? new ClaudeChat() : agent === "codex" ? new CodexChat(APP_VERSION)
-        : opencodeSupport(cliVersions.get("opencode")) === "v2" ? new OpenCode2Chat() : new OpenCodeChat(),
+        : spec.chat?.opencode2 ? new OpenCode2Chat() : new OpenCodeChat(),
       // Audial's jobs, for a user without a plan (audial/gate.ts).
       gate: (raw, turn) => {
         const tool = audialJobOf(raw, manifest);
