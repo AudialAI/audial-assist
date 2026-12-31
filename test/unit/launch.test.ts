@@ -650,7 +650,7 @@ test("both views load the plugin and deny external directories", () => {
       // The sandbox profile the plugin runs each command under: the work folder (and temp folders) writable.
       expect(s.env.AUDIAL_FENCE).toBe(path.join(cfg, "fence.sb"));
       // What OpenCode's own read tools (outside the sandbox) mustn't read either: Live's session folder.
-      expect(s.env.AUDIAL_NO_READ).toBe(path.dirname(paths().liveSession));
+      expect(s.env.AUDIAL_NO_READ).toBe(mac(() => path.dirname(paths().liveSession))); // built as macOS paths here
       expect(file(s, "fence.sb").path).toBe(path.join(cfg, "fence.sb"));
       // ...and Live's session folder unreadable (its token would let a command drive Live).
       expect(file(s, "fence.sb").content).toBe(mac(() => seatbeltProfile([s.cwd], [path.join(home, ".audial", "live")])));
