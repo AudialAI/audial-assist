@@ -4,6 +4,7 @@ import { APP_NAME, siteLink, TAGLINE } from "../../shared/brand";
 import type { TelemetryView } from "../../shared/telemetry";
 import type { AgentId, AgentInfo, AudialStatus, Freedom, LiveState } from "../../shared/types";
 import { AGENT_NAMES } from "../../shared/types";
+import { OPENCODE_V1, OPENCODE_V2_TEXT } from "../../shared/opencode";
 import { AudialCode } from "../session/AudialCode";
 import { TerminalPane } from "../session/TerminalPane";
 import { audialLine } from "../session/audial";
@@ -50,7 +51,7 @@ export function Onboarding({ onDone, askUsage = false, onUsage }: { onDone: () =
     setAgent(id);
     await window.audial.saveSettings({ agent: id });
     const a = (await detect()).find((x) => x.id === id);
-    setStep(a?.path ? "signin" : "install");
+    setStep(a?.path && !a.unsupported ? "signin" : "install");
   };
 
   return (
@@ -79,7 +80,7 @@ export function Onboarding({ onDone, askUsage = false, onUsage }: { onDone: () =
                   <button className="agent-card" onClick={() => void choose(c.id)}>
                     <b>{c.title}</b><span className="muted">{c.sub}</span>
                     <span>{BYO_AI[c.id].billing}</span>
-                    <span className={a?.path ? "ok" : "muted"}>{a?.path ? `Installed · ${a.version ?? "?"}` : "Not installed"}</span>
+                    <span className={a?.path && !a.unsupported ? "ok" : "muted"}>{a?.path ? `Installed · ${a.version ?? "?"}${a.unsupported ? " (not supported yet)" : ""}` : "Not installed"}</span>
                   </button>
                   <VendorLinks agent={c.id} />
                 </div>
@@ -89,7 +90,7 @@ export function Onboarding({ onDone, askUsage = false, onUsage }: { onDone: () =
           <p className="muted small">{AUDIAL_PLAN_LINE}</p>
         </section>
       )}
-      {step === "install" && agent && <Install agent={agent} detect={detect} onNext={() => setStep("signin")} onBack={() => setStep("choose")} />}
+      {step === "install" && agent && <Install agent={agent} replacing={!!info?.unsupported} detect={detect} onNext={() => setStep("signin")} onBack={() => setStep("choose")} />}
       {step === "signin" && agent && <SignIn agent={agent} info={info} detect={detect} onNext={() => setStep("live")} />}
       {step === "live" && <ConnectLive onNext={() => setStep("audial")} />}
       {step === "audial" && <AudialStep onNext={() => setStep("freedom")} />}
@@ -98,26 +99,41 @@ export function Onboarding({ onDone, askUsage = false, onUsage }: { onDone: () =
   );
 }
 
-function Install({ agent, detect, onNext, onBack }: { agent: AgentId; detect: () => Promise<AgentInfo[]>; onNext: () => void; onBack: () => void }) {
-  const [state, setState] = useState<"idle" | "running" | "done" | "failed">("idle");
+/** replacing: OpenCode 2 is installed, which Assist can't run yet: this installs OPENCODE_V1 in its place. */
+function Install({ agent, replacing = false, detect, onNext, onBack }: { agent: AgentId; replacing?: boolean; detect: () => Promise<AgentInfo[]>; onNext: () => void; onBack: () => void }) {
+  const [state, setState] = useState<"idle" | "running" | "done" | "failed" | "still-v2">("idle");
   const [link, setLink] = useState<string | null>(null);
   const [version, setVersion] = useState<string | null>(null);
+  const [movedTo, setMovedTo] = useState<string | null>(null);
+  const [stillAt, setStillAt] = useState<string | null>(null);
   useEffect(() => window.audial.onTerminalExit(async () => {
     const a = (await detect()).find((x) => x.id === agent);
     setVersion(a?.version ?? null);
+    if (a?.unsupported) { setStillAt(a.path); setState("still-v2"); return; }
     setState(a?.path ? "done" : "failed");
   }), [agent]);
   const start = async () => {
     const r = await window.audial.installAgent(agent);
+    setMovedTo(r.movedTo ?? null);
     if (r.started) setState("running");
     else setLink(r.link ?? null);
   };
   const card = CARDS.find((c) => c.id === agent)!;
   return (
     <section className="step">
-      <h2>{AGENT_NAMES[agent]} isn't installed yet</h2>
-      <p>{card.pitch}</p>
-      {state === "idle" && !link && <button className="btn-run" onClick={() => void start()}>Install</button>}
+      {replacing ? <>
+        <h2>OpenCode 2 isn't supported yet</h2>
+        <p>{OPENCODE_V2_TEXT}</p>
+        <p className="muted small">Installing it replaces OpenCode 2. Your OpenCode 2 chats and sign-ins are kept in a
+          folder beside OpenCode's own, and you sign in to OpenCode again.</p>
+      </> : <>
+        <h2>{AGENT_NAMES[agent]} isn't installed yet</h2>
+        <p>{card.pitch}</p>
+      </>}
+      {state === "idle" && !link && <button className="btn-run" onClick={() => void start()}>{replacing ? `Install OpenCode ${OPENCODE_V1}` : "Install"}</button>}
+      {movedTo && <p className="muted small">OpenCode 2's chats and sign-ins were moved to {movedTo}.</p>}
+      {state === "still-v2" && <p className="bad">OpenCode {version} is still the one found, at {stillAt}. Uninstall OpenCode 2 the way you
+        installed it, then try again.</p>}
       {link && <p>Install it from <a href="#" onClick={(e) => { e.preventDefault(); void window.audial.openExternal(link); }}>its download page</a>, then come back.</p>}
       {state !== "idle" && <TerminalPane />}
       {state === "done" && <p className="ok"><Icon name="check" size={14} /> {AGENT_NAMES[agent]} {version} installed</p>}

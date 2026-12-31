@@ -9,7 +9,8 @@ import { CH } from "../shared/ipc";
 import { SPEEDS, viewFor, type AgentId, type AudialPending, type AudialStatus, type ChatStyle, type Settings, type Speed, type Workspace } from "../shared/types";
 import { codexRoots, prepareCodexHome, userCodexHome } from "./agents/codex";
 import { detectAgent, detectAgents, signInArgs } from "./agents/detect";
-import { installCommand, INSTALL_LINKS, setupShell } from "./agents/install";
+import { OPENCODE_V2_TEXT } from "../shared/opencode";
+import { installCommand, INSTALL_LINKS, moveOpenCodeDataAside, setupShell } from "./agents/install";
 import { buildLaunch } from "./agents/launch";
 import { ClaudeChat } from "./chat/claude";
 import { CodexChat } from "./chat/codex";
@@ -288,6 +289,10 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
       const env = await envP;
       const info = await detectAgent(agent, envFor(agent, env));
       if (!info.path) throw new Error(`${agent} isn't installed`);
+      if (info.unsupported) { // OpenCode 2: say why, with the button that installs the one Assist runs
+        notices.add("opencode-v2", OPENCODE_V2_TEXT);
+        throw Object.assign(new Error(`OpenCode ${info.version} isn't supported yet`), { shown: true });
+      }
       cliVersions.set(agent, info.version);
       usage?.aiDetected(agent, info.version);
       const off = await offline(env);
@@ -448,12 +453,18 @@ export async function startServices(getWindow: () => BrowserWindow | null, opts:
   });
   handle(CH.installAgent, async (agent: AgentId) => {
     const env = await envP;
-    const cmd = installCommand(agent, env);
+    const replacing = agent === "opencode" && !!(await detectAgent(agent, envFor(agent, env))).unsupported;
+    const cmd = installCommand(agent, env, process.platform, replacing);
     if (!cmd) return { started: false, command: null, link: INSTALL_LINKS[agent] };
+    let movedTo: string | null = null;
+    if (replacing) {
+      try { movedTo = moveOpenCodeDataAside(env); } catch (e: any) { log.step("opencode", `couldn't move OpenCode 2's data aside: ${e?.message ?? e}`); }
+      if (movedTo) log.step("opencode", "moved OpenCode 2's data folder aside");
+    }
     installedSinceDetect = true;
     const sh = setupShell(cmd, env);
     runSetup(sh.file, sh.args, p.root, env);
-    return { started: true, command: cmd };
+    return { started: true, command: cmd, ...(movedTo ? { movedTo } : {}) };
   });
   handle(CH.signInAgent, async (agent: AgentId) => {
     const env = envFor(agent, await envP);

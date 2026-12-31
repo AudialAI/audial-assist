@@ -8,7 +8,8 @@ import { AddFiles, QuickActions } from "./Actions";
 import { Attachments, DropOverlay, useFileDrop } from "./Attachments";
 import { audialLine } from "./audial";
 import { AudialCode } from "./AudialCode";
-import { Help, NewChat, SettingsDialog, SwitchAgent } from "./Dialogs";
+import { OPENCODE_V1 } from "../../shared/opencode";
+import { Help, NewChat, ReplaceOpenCode, SettingsDialog, SwitchAgent } from "./Dialogs";
 import { ExportPanel } from "./Exports";
 import { History } from "./History";
 import { LiveStrip } from "./LiveStrip";
@@ -32,7 +33,7 @@ export function SessionView({ settings }: { settings: Settings }) {
   const [history, setHistory] = useState<UndoEntry[]>([]);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [audial, setAudial] = useState<AudialStatus>({ signedIn: false });
-  const [dialog, setDialog] = useState<"new-chat" | "switch" | "help" | "settings" | null>(null);
+  const [dialog, setDialog] = useState<"new-chat" | "switch" | "help" | "settings" | "opencode" | null>(null);
   const [agent, setAgent] = useState(settings.agent);
   const [files, setFiles] = useState<Attached[]>([]);
   const addFiles = useCallback((more: Attached[]) => {
@@ -110,7 +111,7 @@ export function SessionView({ settings }: { settings: Settings }) {
         </div>
         <div className={panelOpen ? "panel-wrap" : "panel-wrap closed"}>
           <aside className="panel" id="side-panel" aria-label="Side panel">
-            {notices.map((n) => <NoticeCard key={n.id} n={n} signIn={signIn} signedIn={audial.signedIn} />)}
+            {notices.map((n) => <NoticeCard key={n.id} n={n} signIn={signIn} signedIn={audial.signedIn} onOpenCode={() => setDialog("opencode")} />)}
             <section>
               <h4>Quick actions</h4>
               <QuickActions audial={audial} paste={paste} signIn={() => void signIn()} live={live} />
@@ -144,6 +145,7 @@ export function SessionView({ settings }: { settings: Settings }) {
       {dialog === "switch" && <SwitchAgent current={agent} onClose={() => { setDialog(null); void window.audial.getSettings().then((s) => setAgent(s.agent)); }} />}
       {dialog === "help" && <Help agent={agent} onClose={() => setDialog(null)} />}
       {dialog === "settings" && <SettingsDialog onClose={() => setDialog(null)} />}
+      {dialog === "opencode" && <ReplaceOpenCode onClose={() => setDialog(null)} />}
     </div>
   );
 }
@@ -153,7 +155,7 @@ export function pasteToAgent(t: string): void {
   window.dispatchEvent(new CustomEvent("audial-paste", { detail: t.replace(/[\r\n]+$/, "") }));
 }
 
-function NoticeCard({ n, signIn, signedIn }: { n: Notice; signIn: () => Promise<void>; signedIn: boolean }) {
+function NoticeCard({ n, signIn, signedIn, onOpenCode }: { n: Notice; signIn: () => Promise<void>; signedIn: boolean; onOpenCode: () => void }) {
   const [busy, setBusy] = useState(false);
   const reconnect = () => { setBusy(true); void window.audial.reconnectTools().finally(() => setBusy(false)); };
   return (
@@ -168,6 +170,7 @@ function NoticeCard({ n, signIn, signedIn }: { n: Notice; signIn: () => Promise<
         <button className="link" onClick={() => { void window.audial.saveSettings({ audialTips: false }); void window.audial.dismissNotice(n.id); }}>
           Don't show these</button>
       </>}
+      {n.kind === "opencode-v2" && <button className="btn-quiet" onClick={onOpenCode}>Install OpenCode {OPENCODE_V1}</button>}
       {n.kind === "agent-exited" && <button className="btn-quiet" onClick={() => void window.audial.restartAgent()}>Restart</button>}
       <button className="link" onClick={() => void window.audial.dismissNotice(n.id)}>Dismiss</button>
     </div>

@@ -2,6 +2,7 @@
 // (Never from what the agent prints in its terminal.)
 import type { AgentId, AgentInfo } from "../../shared/types";
 import { run } from "./run";
+import { isOpenCode2 } from "../../shared/opencode";
 import { which } from "./which";
 
 export const AGENTS: AgentId[] = ["claude", "codex", "opencode"];
@@ -42,7 +43,8 @@ export async function detectAgent(id: AgentId, env: Record<string, string>): Pro
   const bin = which(id, env);
   if (!bin) return { id, path: null, version: null, signedIn: null };
   const [v, s] = await Promise.all([run(bin, ["--version"], env), signedIn(id, bin, env)]);
-  return { id, path: bin, version: v.code === 0 ? version(v.stdout) : null, signedIn: s };
+  const ver = v.code === 0 ? version(v.stdout) : null;
+  return { id, path: bin, version: ver, signedIn: s, ...(id === "opencode" && isOpenCode2(ver) ? { unsupported: true } : {}) };
 }
 
 /** `envFor`: the environment each agent is checked in (Codex's names the app's own Codex home). */

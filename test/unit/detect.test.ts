@@ -2,7 +2,8 @@ import path from "node:path";
 import fs from "node:fs";
 import { beforeEach, expect, test } from "vitest";
 import { detectAgents, signInArgs } from "../../src/main/agents/detect";
-import { installCommand } from "../../src/main/agents/install";
+import { installCommand, moveOpenCodeDataAside, opencodeDataDir } from "../../src/main/agents/install";
+import { isOpenCode2 } from "../../src/shared/opencode";
 import { loginShellEnv, resetShellEnvCache } from "../../src/main/shellenv";
 import { cmdPath, fakeAgents, pathOf, script, SYS_PATH, tmpdir, WIN } from "./helpers";
 
@@ -62,7 +63,8 @@ test.skipIf(WIN)("installCommand picks brew, then npm, for codex", () => {
   expect(installCommand("codex", { PATH: npmOnly })).toBe("npm install -g @openai/codex");
   expect(installCommand("codex", { PATH: tmpdir() })).toBeNull();
   expect(installCommand("claude", { PATH: "" })).toBe("curl -fsSL https://claude.ai/install.sh | bash");
-  expect(installCommand("opencode", { PATH: "" })).toBe("curl -fsSL https://opencode.ai/install | bash");
+  // OpenCode's installer gives OpenCode 2 unless told the version.
+  expect(installCommand("opencode", { PATH: "" })).toBe("curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6");
 });
 
 test("agentEnv drops a parent agent session's markers but keeps the user's own settings", async () => {
@@ -97,4 +99,41 @@ test("each agent signs in with its own sign-in command; Codex's opens no session
   expect(signInArgs("codex")).toEqual(["login"]);
   expect(signInArgs("opencode")).toEqual(["auth", "login"]);
   expect(signInArgs("claude")).toEqual([]); // Claude Code signs in at the start of its own session
+});
+
+test("OpenCode 2 is found but marked unsupported; 1.19 is not", async () => {
+  const bin = tmpdir();
+  script(bin, "opencode", `case "$1" in --version) echo "2.6.7";; providers) echo "1 credentials";; esac`);
+  const agents = await detectAgents({ PATH: pathOf(bin), HOME: tmpdir() });
+  expect(agents.find((a) => a.id === "opencode")).toEqual({ id: "opencode", path: cmdPath(bin, "opencode"), version: "2.6.7", signedIn: true, unsupported: true });
+  expect(isOpenCode2("2.0.0")).toBe(true);
+  expect(isOpenCode2("10.1.0")).toBe(true);
+  expect(isOpenCode2("1.19.6")).toBe(false);
+  expect(isOpenCode2(null)).toBe(false);
+});
+
+test("Windows installs OpenCode 1.19.6 through npm, removing OpenCode 2's package first when it replaces one", () => {
+  const npm = tmpdir();
+  fs.writeFileSync(path.join(npm, "npm.cmd"), "");
+  const env = { Path: npm, PATHEXT: ".CMD" };
+  expect(installCommand("opencode", env, "win32")).toBe("npm install -g opencode-ai@1.19.6");
+  expect(installCommand("opencode", env, "win32", true)).toBe("npm uninstall -g @opencode/cli; npm install -g opencode-ai@1.19.6");
+  expect(installCommand("opencode", { Path: tmpdir() }, "win32", true)).toBeNull();
+});
+
+test("OpenCode 2's data folder is moved aside, never deleted, before 1.19 replaces it", () => {
+  const home = tmpdir();
+  expect(opencodeDataDir({}, home)).toBe(path.join(home, ".local", "share", "opencode"));
+  expect(opencodeDataDir({ XDG_DATA_HOME: path.join(home, "xdg") }, home)).toBe(path.join(home, "xdg", "opencode"));
+  expect(moveOpenCodeDataAside({}, new Date("2026-12-31T10:20:30Z"), home)).toBeNull(); // none there
+  const dir = opencodeDataDir({}, home);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, "opencode.db"), "v2");
+  const at = new Date("2026-12-31T10:20:30Z");
+  const to = moveOpenCodeDataAside({}, at, home);
+  expect(to).toBe(`${dir}-v2-2026-12-31-10-20-30`);
+  expect(fs.existsSync(dir)).toBe(false);
+  expect(fs.readFileSync(path.join(to!, "opencode.db"), "utf8")).toBe("v2");
+  fs.mkdirSync(dir); // a second move the same second doesn't overwrite the first
+  expect(moveOpenCodeDataAside({}, at, home)).toBe(`${dir}-v2-2026-12-31-10-20-30-2`);
 });

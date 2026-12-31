@@ -5,7 +5,7 @@ import fs from "node:fs";
 const [name, ...args] = process.argv.slice(2);
 const log = process.env.FAKE_AGENT_LOG;
 const out = (s) => process.stdout.write(s);
-const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: "1.19.3" };
+const versions = { claude: "2.1.330 (Claude Code)", codex: "codex-cli 0.153.4", opencode: process.env.FAKE_OPENCODE_VERSION || "1.19.3" };
 if (args[0] === "--version") { out(versions[name] + "\n"); process.exit(0); }
 if (name === "claude" && args[0] === "auth") { out(`{"loggedIn": ${process.env.FAKE_CLAUDE_LOGGED_OUT ? "false" : "true"}}\n`); process.exit(0); }
 if (name === "codex" && args[0] === "login" && args[1] === "status") {

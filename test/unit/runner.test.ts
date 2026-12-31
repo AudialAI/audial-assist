@@ -319,6 +319,18 @@ test("an assistant without a terminal view (Codex) never falls back to one: a ch
   expect(notices).toEqual(["Couldn't start codex: spawn ENOENT"]);
 });
 
+test("a launch that already said why it can't start (OpenCode 2) adds no second notice", async () => {
+  runner = new AgentRunner({ ...deps, makeLaunch: async () => { throw Object.assign(new Error("OpenCode 2.6.7 isn't supported yet"), { shown: true }); } });
+  const notices: string[] = [];
+  const failed: string[] = [];
+  runner.on("notice", (t: string) => notices.push(t));
+  runner.on("failed", (k: string) => failed.push(k));
+  await runner.startFor(openWorkspace("abc", "S"), "opencode");
+  expect(notices).toEqual([]);
+  expect(failed).toEqual(["assistant_start_failed"]);
+  expect(ptys).toHaveLength(0);
+});
+
 test("the chat's turn end ends the Live turn", async () => {
   style = "chat";
   let launch = "";
