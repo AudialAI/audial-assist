@@ -6,7 +6,8 @@ export type ToolKind = "read" | "write" | "destructive";
 
 export const AGENT_NAMES: Record<AgentId, string> = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
 
-export interface AgentInfo { id: AgentId; path: string | null; version: string | null; signedIn: boolean | null }
+/** unsupported: installed, but a version Assist can't run yet (OpenCode 2): the window offers the one it can. */
+export interface AgentInfo { id: AgentId; path: string | null; version: string | null; signedIn: boolean | null; unsupported?: boolean }
 
 export interface LaunchSpec {
   file: string;
@@ -219,4 +220,4 @@ export interface ExportFile { name: string; path: string; kind: "audio" | "midi"
 export type ProblemReport = { name: string; where: "downloads" | "desktop" | "temp" } | null;
 
 /** Notices shown as cards outside any turn (Audial plan, sign-in, the assistant stopping). */
-export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "info"; text: string }
+export interface Notice { id: string; kind: "audial-plan" | "audial-tip" | "audial-signed-out" | "agent-exited" | "surface-update" | "tools-failed" | "opencode-v2" | "info"; text: string }

@@ -111,3 +111,5 @@ export function opencodeLaunch(c: LaunchContext): LaunchSpec {
     files,
   };
 }
+
+export { isOpenCode2, OPENCODE_V1, OPENCODE_V2_TEXT } from "../../shared/opencode";

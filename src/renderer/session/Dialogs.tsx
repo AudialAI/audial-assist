@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { APP_NAME, CONTACT } from "../../shared/brand";
 import type { AgentId, AgentInfo, AudialStatus, Appearance, ChatStyle, Freedom, ProblemReport, Settings } from "../../shared/types";
 import { AGENT_NAMES, hasTerminalView } from "../../shared/types";
+import { OPENCODE_V1, OPENCODE_V2_TEXT } from "../../shared/opencode";
+import { Icon } from "../icons/Icon";
+import { TerminalPane } from "./TerminalPane";
 import { YouBringTheAi } from "../onboarding/byoAi";
 import { UsageSettings } from "../usage/Usage";
 import { SIGN_IN_STEPS } from "../onboarding/Onboarding";
@@ -166,6 +169,59 @@ export function SettingsDialog({ onClose }: { onClose: () => void }) {
       <UsageSettings />
       <UpdateSettings />
       <button className="link" onClick={onClose}>Close</button>
+    </div>
+  );
+}
+
+/**
+ * OpenCode 2 is installed, which Assist can't run yet: install OPENCODE_V1 in its place, in a terminal here, then start
+ * it in this set. OpenCode 2's data folder is moved aside first (main/agents/install.ts), and OpenCode asks for a
+ * sign-in again.
+ */
+export function ReplaceOpenCode({ onClose }: { onClose: () => void }) {
+  const [state, setState] = useState<"idle" | "running" | "done" | "failed" | "still-v2">("idle");
+  const [movedTo, setMovedTo] = useState<string | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const [found, setFound] = useState<AgentInfo | null>(null);
+  useEffect(() => window.audial.onTerminalExit(async () => {
+    const a = (await window.audial.detectAgents()).find((x) => x.id === "opencode") ?? null;
+    setFound(a);
+    setState(!a?.path ? "failed" : a.unsupported ? "still-v2" : "done");
+  }), []);
+  const start = async () => {
+    const r = await window.audial.installAgent("opencode");
+    setMovedTo(r.movedTo ?? null);
+    if (r.started) setState("running");
+    else setLink(r.link ?? null);
+  };
+  const [signingIn, setSigningIn] = useState(false);
+  const signIn = async () => { setSigningIn(true); await window.audial.signInAgent("opencode").catch(() => setSigningIn(false)); };
+  const startIt = async () => {
+    if (signingIn) await window.audial.stopTerminal();
+    for (const n of await window.audial.notices()) if (n.kind === "opencode-v2") await window.audial.dismissNotice(n.id);
+    onClose();
+    await window.audial.switchAgent("opencode");
+  };
+  return (
+    <div className="dialog wide" role="dialog" aria-label={`Install OpenCode ${OPENCODE_V1}`}>
+      <h3>Install OpenCode {OPENCODE_V1}</h3>
+      <p className="small">{OPENCODE_V2_TEXT}</p>
+      <p className="muted small">Installing it replaces OpenCode 2. Your OpenCode 2 chats and sign-ins are kept in a folder
+        beside OpenCode's own, and you sign in to OpenCode again.</p>
+      {state === "idle" && !link && <button className="btn-run" onClick={() => void start()}>Install OpenCode {OPENCODE_V1}</button>}
+      {link && <p className="small">Install it from <a href="#" onClick={(e) => { e.preventDefault(); void window.audial.openExternal(link); }}>its download page</a>, then restart Assist.</p>}
+      {movedTo && <p className="muted small">OpenCode 2's chats and sign-ins were moved to {movedTo}.</p>}
+      {state !== "idle" && <TerminalPane />}
+      {state === "failed" && <p className="bad small">The installer didn't finish. Check the terminal above, then try again.</p>}
+      {state === "still-v2" && <p className="bad small">OpenCode {found?.version} is still the one found, at {found?.path}. Uninstall
+        OpenCode 2 the way you installed it, then try again.</p>}
+      {state === "done" && <p className="ok small"><Icon name="check" size={14} /> OpenCode {found?.version} installed.
+        {signingIn ? " Sign in in the terminal above, then start it." : " Sign in to it, then start it."}</p>}
+      <div className="row">
+        <button className="link" onClick={onClose}>Close</button>
+        {state === "done" && !signingIn && <button className="btn-quiet" onClick={() => void signIn()}>Sign in</button>}
+        {state === "done" && <button className="btn-run" onClick={() => void startIt()}>Start OpenCode</button>}
+      </div>
     </div>
   );
 }

@@ -94,7 +94,7 @@ export class AgentRunner extends EventEmitter {
     } catch (e: any) {
       this.targetSet = this.session ? this.workspace?.id ?? null : null;
       this.workspace = this.workspace ?? ws;
-      this.emit("notice", `Couldn't start ${agent}: ${e?.message ?? e}`);
+      if (!e?.shown) this.emit("notice", `Couldn't start ${agent}: ${e?.message ?? e}`); // shown: makeLaunch said why
       this.emit("failed", "assistant_start_failed", e); // an error report, if the user shares (TELEMETRY.md)
     }
   }
