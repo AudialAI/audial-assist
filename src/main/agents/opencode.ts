@@ -44,7 +44,7 @@ export function opencodeToolName(server: string, tool: string): string {
 }
 
 /** How long OpenCode 2's terminal app has to load Assist's plugin. */
-const OPENCODE_READY_MS = 5_000; // it takes well under a second
+const OPENCODE_READY_MS = 15_000; // about 1 s on a Mac; slower PCs get room, and input is held meanwhile
 
 /** OpenCode 2's own rules, after the ones converted from `permission` (the last rule that matches wins). */
 const V2_RULES = [

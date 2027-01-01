@@ -621,7 +621,7 @@ test("OpenCode 2.7: its own tool server form (no limit on a call's time), rules 
   expect(s.env.OPENCODE_ENABLE_QUESTION_TOOL).toBeUndefined();
   // The terminal view: no plugin, no fence, so the app stops a terminal whose plugin doesn't say it started (the chat
   // view checks OpenCode's plugin list itself); 1.19's plugin can't fail that way unseen (its config hook).
-  expect(s.readyWithinMs).toBe(5_000);
+  expect(s.readyWithinMs).toBe(15_000);
   expect(v2({ style: "chat" }).readyWithinMs).toBeUndefined();
   expect(mac(() => buildLaunch(ctx("opencode", { agentVersion: "1.19.6" }))).readyWithinMs).toBeUndefined();
   // The chat view picks its adapter by the launch itself (not the version the app last saw).
