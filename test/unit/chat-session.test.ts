@@ -613,6 +613,24 @@ test("an Audial job's card says it uses credits; other cards don't", async () =>
   expect(cards.map((p) => [p.id, p.kind === "permission" && p.credits === true])).toEqual([["m", true], ["b", false]]);
 });
 
+test("an Audial job that uses credits has no Always: each call shows its card, whichever assistant runs it", async () => {
+  const adapter = new FakeAdapter();
+  const answers: [string, string, string | undefined][] = [];
+  Object.assign(adapter, { answer: (id: string, d: string, r?: string) => { answers.push([id, d, r]); } });
+  const gate = (tool: string | undefined) => (tool === "mcp__audial__mashup" ? { do: "pass" as const, credits: true } : { do: "pass" as const });
+  const s = new ChatSession({ agent: "claude", adapter, logFile: path.join(tmpdir(), "always.json"), gate });
+  await s.start(spec(null), {});
+  s.send("go", []);
+  adapter.say({ type: "permission", id: "m", title: "Allow: Mashup", detail: "{}", canAlways: true, tool: "mcp__audial__mashup" });
+  adapter.say({ type: "permission", id: "b", title: "Allow: Run a command", detail: "ls", canAlways: true, tool: "Bash" });
+  const cards = s.state.items.at(-1)!.parts.filter((p) => p.kind === "permission");
+  expect(cards.map((p) => [p.id, p.kind === "permission" && p.canAlways])).toEqual([["m", false], ["b", true]]);
+  // An "always" that reaches it anyway goes to the assistant as "once", so the next call asks again.
+  s.answer("m", "always");
+  s.answer("b", "always");
+  expect(answers).toEqual([["m", "once", undefined], ["b", "always", undefined]]);
+});
+
 test("after a failed step, a paid job in a turn the user asked to stop on errors is refused; cleanup still asks as usual", async () => {
   // P06a: the binary .aiff Read failed (#5), then a paid split ran (#6), although the user said to stop on any error
   const { stopGate } = await import("../../src/main/audial/gate");

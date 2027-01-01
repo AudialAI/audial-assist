@@ -57,6 +57,8 @@ export class ChatSession extends EventEmitter {
   private waiting: object | null = null;
   /** Messages sent while a reply runs, oldest first, until the assistant reads them or they are taken back. */
   private queue: Waiting[] = [];
+  /** Cards with no Always (Audial jobs that use credits): an "always" for one is answered "once". */
+  private onceOnly = new Set<string>();
   /** Stop or ↑ is taking the queue back: nothing more is handed to the assistant meanwhile. */
   private takingBack = false;
   /** Where the turn now running starts in the items (its first user message). */
@@ -136,7 +138,8 @@ export class ChatSession extends EventEmitter {
     if (e.type === "permission-done" && e.status === "denied") this.turn.denied(e.id);
     if (e.type === "permission" && this.gate) {
       const g = this.gate(e.tool, this.turn.soFar());
-      if (g.do === "pass" && g.credits) e = { ...e, credits: true };
+      // A job that uses credits asks every time (no Always): the card is where the user sees what it costs.
+      if (g.do === "pass" && g.credits) { e = { ...e, credits: true, canAlways: false }; this.onceOnly.add(e.id); }
       if (g.do === "allow") return this.adapter.answer(e.id, "once");
       if (g.do === "deny") {
         this.turn.denied(e.id);
@@ -453,6 +456,7 @@ export class ChatSession extends EventEmitter {
   answer(id: string, d: ChatDecision): void {
     const reason = d === "deny" ? this.declined.get(id) : undefined;
     this.declined.delete(id);
+    if (this.onceOnly.delete(id) && d === "always") d = "once";
     if (d === "deny") this.turn.denied(id);
     this.adapter.answer(id, d, reason);
   }
