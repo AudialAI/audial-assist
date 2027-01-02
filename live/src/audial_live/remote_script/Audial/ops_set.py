@@ -1110,6 +1110,10 @@ def op_clip_move(ctx, a):
     return _clip_info(ctx, new) if new is not None else None
 
 
+def _cue_times(song):
+    return [float(q.time) for q in song.cue_points]
+
+
 def _cue_at(song, time):
     hits = [q for q in song.cue_points if abs(float(q.time) - time) < _EPS]
     return hits[0] if hits else None
@@ -1126,6 +1130,35 @@ def _back_to(a):
     return None if a.get("back_to") is None else _cue_time(a, "back_to")
 
 
+# Live puts a new locator on the Arrangement's grid line nearest the playhead, and how far apart those lines are
+# depends on the zoom: at Live's default zoom beat 30 becomes 32. Zoomed in this far the grid is finer than the
+# 1e-6 beat a locator is checked to, so it lands where it is asked for; the zoom goes back after, step for step.
+ZOOM_STEPS = 40
+_ZOOM_IN, _ZOOM_OUT = 3, 2  # NavDirection right / left: the Arrangement zooms in / out in time
+
+
+def _zoom_in(ctx):
+    """How many steps the Arrangement zoomed in (0 when Live wouldn't)."""
+    n = 0
+    try:
+        view = ctx.app.view
+        for _ in range(ZOOM_STEPS):
+            view.zoom_view(_ZOOM_IN, "Arranger", False)
+            n += 1
+    except Exception:
+        pass
+    return n
+
+
+def _zoom_out(ctx, n):
+    try:
+        view = ctx.app.view
+        for _ in range(n):
+            view.zoom_view(_ZOOM_OUT, "Arranger", False)
+    except Exception:
+        pass
+
+
 def _at_playhead(ctx, time, back_to, fn, does):
     """Live adds or removes a locator where the playhead is, so the playhead goes to beat `time` (Live moves it on its
     next tick), fn runs there, and the playhead goes back to beat `back_to` (where it is now when None): also when fn
@@ -1136,10 +1169,12 @@ def _at_playhead(ctx, time, back_to, fn, does):
         raise OpError("BAD_ARGS", "Live is playing: stop it first (Live %s a locator where the playhead is)" % does)
     touch(ctx, song)  # locators are the song's
     was = song.current_song_time if back_to is None else back_to
+    zoomed = _zoom_in(ctx)
     song.current_song_time = time
 
     def back():
         song.current_song_time = was
+        _zoom_out(ctx, zoomed)
 
     def check(deadline):
         if abs(float(song.current_song_time) - time) > _EPS:
@@ -1164,10 +1199,16 @@ def op_cue_add(ctx, a):
         there = _cue_at(song, time)
         if there is not None:  # made meanwhile: Live's toggle would remove it
             return reply(there, False)
+        had = set(_cue_times(song))
         song.set_or_delete_cue()
         q = _cue_at(song, time)
         if q is None:
-            raise OpError("LIVE_ERROR", "Live didn't add a locator at beat %g" % time)
+            now = set(_cue_times(song))
+            moved = sorted(now - had)
+            gone = sorted(had - now)
+            raise OpError("LIVE_ERROR", "Live didn't add a locator at beat %g%s%s" % (
+                time, "; it put one at beat %g instead: delete it" % moved[0] if moved else "",
+                "; it removed the one at beat %g instead" % gone[0] if gone else ""))
         if name is not None:
             q.name = str(name)
         return reply(q, True)

@@ -405,6 +405,9 @@ def _span_file(path: Path, L, span) -> Path:
 SPAN_TAIL_S = 0.5  # audio kept past a warped part's end, so its last warp marker lies inside the file (P04)
 SETTLE_S = 3.0  # how long Live gets to report a clip's final length (P06a: it can report the old one at first)
 SETTLE_POLL_S = 0.05
+# Live has a copy of audio it hasn't analysed yet (no .asd) switched off until it has: about 5 s for a 4-minute file
+ANALYSE_S = 60.0
+ANALYSE_POLL_S = 0.1
 FIT_TOL = 1e-3  # beats: how close a placed clip's start, end and length must be to the ones asked for
 ROOM_TOL = 1e-6  # beats: the overlap that counts as touching, not overlapping (Live overwrites any real overlap)
 KEPT_FILE = "Its audio file stays at"
@@ -556,7 +559,8 @@ def _prepare(L, file: Path, host: dict, slot: int, span, warped: bool, name: str
     info = L.call("audio.import", track=host, file=str(file), slot=slot, warp=warped, name=name)
     clip = {"$obj": info["ref"]}
     temp.add("the prepared clip in the Session view", "clip.delete", clip=clip)
-    L.call("clip.set", clip=clip, props={"looping": False})  # one pass: a looped clip keeps its length
+    # one pass (a looped clip keeps its length), and on: Live brings a file it hasn't analysed yet in as off
+    L.call("clip.set", clip=clip, props={"looping": False, "muted": False})
     length = span.end - span.start
     if warped and span.markers:
         fit = L.call("clip.warp_to", clip=clip, markers=span.markers, end=length)
@@ -622,6 +626,15 @@ def _same(a, b) -> bool:
     return a == b
 
 
+def _differs(got: dict, prep: dict) -> list[str]:
+    """What a copy in the arrangement has that its prepared clip doesn't."""
+    off = [k for k in _COPIED if not _same(got.get(k), prep.get(k))]
+    marks = [(m["beat"], m["sample"]) for m in got.get("warp_markers") or []]
+    if not _same(marks, [(m["beat"], m["sample"]) for m in prep.get("warp_markers") or []]):
+        off.append("warp markers")
+    return off
+
+
 def _copy_in(L, prep: dict, dest: dict, span, made: _Cleanup) -> dict:
     """Copy the prepared clip to the span on `dest` and prove it: the copy matches it, and every other clip on the
     track is exactly as it was."""
@@ -660,10 +673,17 @@ def _copy_in(L, prep: dict, dest: dict, span, made: _Cleanup) -> dict:
                                       "too: delete it after), and check the track.")
     copy = {"$obj": new[0]["ref"]}
     got = _settle(L, copy, span.end - span.start, span.start)
-    off = [k for k in _COPIED if not _same(got.get(k), prep.get(k))]
-    marks = [(m["beat"], m["sample"]) for m in got.get("warp_markers") or []]
-    if not _same(marks, [(m["beat"], m["sample"]) for m in prep.get("warp_markers") or []]):
-        off.append("warp markers")
+    until = time.monotonic() + ANALYSE_S
+    while True:
+        off = _differs(got, prep)
+        # Live reports a copy of audio it is still analysing (a file with no .asd yet) as off until it's done
+        if off != ["muted"] or prep.get("muted") or time.monotonic() > until:
+            break
+        time.sleep(ANALYSE_POLL_S)
+        got = L.call("clip.info", clip=copy, warp_markers=True)
+    if off == ["muted"] and not prep.get("muted"):
+        raise LiveError("LIVE_ERROR", f"Live still has the copy switched off after {ANALYSE_S:g} s: it may still be "
+                                      "analysing the file.")
     if off:
         raise LiveError("LIVE_ERROR", f"Live's copy differs from the prepared clip ({', '.join(off)}).")
     n = len(before)
