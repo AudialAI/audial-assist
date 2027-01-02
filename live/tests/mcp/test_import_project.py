@@ -525,3 +525,39 @@ def test_a_locator_left_alone_isnt_counted_as_a_change_undo_cant_take_back(app_t
     assert out["locators"] == 1
     (rec,) = _records()
     assert rec["irreversible"] == []
+
+
+def test_a_project_whose_files_live_hasnt_analysed_yet_comes_in_playing(tool, stack, tmp_path, monkeypatch):
+    # Live brings in a file with no .asd yet as off, and reports its copy in the arrangement as off for a while
+    # (Live 12.4, 2027-01-02): the import waits for the copy to come on instead of calling it a bad copy.
+    from fake_live import Clip
+    monkeypatch.setattr(Clip, "analysing_ticks", 4000)  # ~4 s at the stack's 1 ms tick: longer than settling
+    _saved(stack, tmp_path)
+    out = tool("import_audio", project=str(_project(tmp_path / "results" / "Mix Project")))
+    assert [t["name"] for t in out["tracks"]] == ["Beat", "Vocal"]
+    for track in ("Beat", "Vocal"):
+        (c,) = _clips(stack, track)
+        assert c.muted is False
+
+
+def test_plain_files_live_hasnt_analysed_yet_come_in_playing(tool, stack, tmp_path, monkeypatch):
+    from fake_live import Clip
+    monkeypatch.setattr(Clip, "analysing_ticks", 4000)  # ~4 s at the stack's 1 ms tick: longer than settling
+    f = tmp_path / "loop.wav"
+    _wav(f, 4.0)
+    tool("import_audio", files=[str(f)], bar=2)
+    (t,) = [t for t in stack.song.tracks if t.name == "loop"]
+    (c,) = t.arrangement_clips
+    assert c.muted is False
+
+
+def test_locators_land_on_their_beats_whatever_the_arrangements_zoom(tool, stack, tmp_path):
+    # Live puts a new locator on the grid line nearest the playhead, and at its starting zoom those are a bar apart:
+    # beat 30 would become 32 (Live 12.4, 2027-01-02). Zoomed in while it adds them, they land exactly; the zoom
+    # comes back after.
+    _saved(stack, tmp_path)
+    als = _project(tmp_path / "results" / "Mix Project", locators=(("Intro", 3.489186), ("Chorus", 30.0)))
+    out = tool("import_audio", project=str(als))
+    assert out["locators"] == 2
+    assert _cues(stack) == [("Intro", 3.489186), ("Chorus", 30.0)]
+    assert stack.song._app.view.zoom == 0

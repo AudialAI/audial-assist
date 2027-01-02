@@ -343,6 +343,21 @@ class Clip(LiveObj):
 
     _SETTLING = ("end_marker", "loop_end", "start_marker", "loop_start", "warping", "looping")
 
+    # Like Live while it analyses a file that has no .asd yet: a clip made from it comes in off (muted), and a copy in
+    # the arrangement reports off for a while, then on. analysing_ticks = how long the copy reads off (0 = never off).
+    analysing_ticks = 0
+    _off_until = None
+
+    def __getattribute__(self, key):
+        if key == "muted":
+            until = object.__getattribute__(self, "_off_until")
+            if until is not None:
+                song = object.__getattribute__(self, "_song")()
+                if song is None or song._ticks < until:
+                    return True
+                object.__setattr__(self, "_off_until", None)
+        return object.__getattribute__(self, key)
+
     def __setattr__(self, key, value):
         if key in Clip._SETTLING and self.__dict__.get("_ready") and Clip.settle_ticks:
             song = self._song()
@@ -428,6 +443,9 @@ class Clip(LiveObj):
         c._envelopes = dict(self._envelopes)
         if self._warp_markers is not None:
             c._warp_markers = list(self._warp_markers)
+        song = parent.song if hasattr(parent, "song") else None
+        object.__setattr__(c, "_off_until", song._ticks + Clip.analysing_ticks
+                           if Clip.analysing_ticks and song is not None else None)
         return c
 
     @property
@@ -611,6 +629,8 @@ class ClipSlot(LiveObj):
             raise RuntimeError("audio clips need an audio track")
         self.clip = Clip(self, False, file_path=path, seconds=_fake_seconds(path), tempo=self.canonical_parent.song.tempo)
         self.clip.looping = True  # like Live: an imported (auto-warped) clip loops
+        if Clip.analysing_ticks:
+            self.clip.muted = True  # like Live: a file it hasn't analysed yet comes in off
 
     def delete_clip(self):
         self.clip = None
@@ -926,6 +946,8 @@ class Song(LiveObj):
     __module__ = "Live.Song"
     _KIDS = ("scenes", "cue_points")
     _KID = ("groove_pool",)
+    zoom_snap = True  # see set_or_delete_cue
+    _app = None
     duplicate_hides: dict = {}  # device name → parameter names Live doesn't list on a duplicated track's copy
 
     def __init__(self, n_scenes=8):
@@ -1176,12 +1198,19 @@ class Song(LiveObj):
         pass
 
     def set_or_delete_cue(self):
-        """Like Live: a new locator at the playhead, or the one that is there goes."""
-        hit = [c for c in self.cue_points if abs(c.time - self._time) < 1e-9]
+        """Like Live: the locator at the playhead goes, or a new one comes on the Arrangement's grid line nearest the
+        playhead (zoom_snap on: 4 beats apart at the starting zoom, half as far with each step in, exact from 30 in;
+        at that line, one already there goes instead)."""
+        t = self._time
+        hit = [c for c in self.cue_points if abs(c.time - t) < 1e-9]
+        if not hit and Song.zoom_snap and self._app is not None and self._app.view.zoom < 30:
+            grid = 4.0 / 2 ** self._app.view.zoom
+            t = round(t / grid) * grid
+            hit = [c for c in self.cue_points if abs(c.time - t) < 1e-9]
         if hit:
             self.cue_points.remove(hit[0])
         else:
-            self.cue_points.append(CuePoint("", self._time))
+            self.cue_points.append(CuePoint("", t))
             self.cue_points.sort(key=lambda c: c.time)
 
 
@@ -1306,6 +1335,13 @@ class AppView(LiveObj):
         LiveObj.__init__(self)
         self.focused_document_view = "Arranger"
         self.visible = {"Arranger": True, "Session": False, "Browser": True, "Detail": True}
+        self.zoom = 0  # the Arrangement's steps in from where it started
+
+    def zoom_view(self, direction, view, modifier):
+        if direction not in (0, 1, 2, 3):
+            raise RuntimeError("Invalid Direction")
+        if view == "Arranger" and direction in (2, 3):
+            self.zoom += 1 if direction == 3 else -1
 
     def focus_view(self, name):
         if name in ("Arranger", "Session"):
@@ -1333,6 +1369,7 @@ class Application(LiveObj):
     def __init__(self, song):
         LiveObj.__init__(self)
         self.song = song
+        song._app = self
         self.view = AppView()
         self.browser = Browser(self)
 
