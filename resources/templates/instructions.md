@@ -161,6 +161,8 @@ Found and verified in Live 12. Before timing analysis, aligning MIDI to audio, o
      the user the new tracks, the tempo change (from → to) and the locators.
   3. Just the files: `mashup` without the project; give the files; don't import.
   4. Live not connected: don't ask; `ableton_project: true`; give the files and the project's path to open.
+  5. Asked to "open" the project: bring it into the open set (step 2). You can't open files or apps, so don't try;
+     if the user wants the .als on its own, give its path to double-click (Live closes the set that is open).
 - Upload only the files the user names. Results land in the user's results folder; import them onto tracks with
   `import_audio` / `import_midi` when that is what they asked for.
 - Audial runs use credits; Undo removes what they made but can't give the credits back.
